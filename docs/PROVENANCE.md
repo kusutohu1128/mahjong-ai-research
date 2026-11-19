@@ -1,0 +1,46 @@
+# Provenance, disclosure limits, dependencies and rights
+
+## Where this comes from
+
+This public repository consolidates selected original code and a research narrative from a **larger private working tree** on the project owner's machine. It is not a mirror of that working tree. The research archive had many dated phase documents, machine-readable run receipts, notebooks and historical debugging logs. The Nov 15 overview and Nov 17 critical review are the main integration inputs.
+
+### Origin categories
+
+| Public content | Internal source family | Publication treatment |
+| --- | --- | --- |
+| `mahjong_ai.py`, baseline / verification | Initial local project, 2026-10-26 | Direct original source snapshot |
+| `transformer_v1/`, `scaling_v2/` | Event-memory architecture and size comparison | Selected original `.py` files |
+| `training_v4/`, `training_v5/` | Teacher distillation and student-state pass | Selected original Python source, no weights or corpus |
+| `distributed_v3/` | Distributed protocol/evidence checks | Selected source, no hosted worker scripts |
+| `browser_game/` | UI, adapter, replay, test harness | Selected code and attributable SVG assets only |
+| `jev_agent/` | Hosted agent prototypes, committee and exams | Original `.py` files and tests, no private results/credentials |
+| `experiments/fs7/`, `experiments/fs9/` | Later fixed-protocol study | Select policy, contract and analysis source; **not full runners** |
+| `docs/*.md` and `data/experiment_index.csv` | Dated study reports, critical review, archived calculations | Newly consolidated public summaries; transcribed figures |
+
+The original project had approximately **27 files under its docs directory**, **561 under its research directory**, and **931 Markdown files in a separate Codex research task tree** at inspection time. Many of those are duplicate historical checkpoints and operational notes. Those numbers are inventory counts, **not the number of documents republished here**.
+
+## Why raw artifacts are not all public
+
+- No API tokens, `.env` files, raw cloud receipts, storage identifiers, account-specific paths, provider access credentials or sensitive live-operator records.
+- No model `.pt`, `.pth`, checkpoints, raw training datasets, private game traces, internal storage backup shards or complete cloud archives.
+- No vendored Mortal code or third-party checkpoint binaries. They have independent rights and redistribution requirements. This project is **not** a license grant for external models or datasets.
+- Public model reference / research result is not proof of rights to redistribute model weights.
+- Some scripts require those omitted dependencies and are therefore **source for examination**, not a complete runnable reproduction kit.
+
+Do not misrepresent this source snapshot as a fully runnable S24/FS9 study. Reviewers can examine the algorithms and tests, and the reported experiment outcomes, but full bitwise reproduction requires private evidence and licensed dependencies.
+
+## Dependency notes
+
+- RiichiEnv: https://github.com/smly/RiichiEnv
+- Mortal upstream: https://github.com/Equim-chan/Mortal
+- Third-party public checkpoint used as one opponent/study initializer: sourced separately, not redistributed.
+- Tiles: `browser_game/static/tiles-LICENSE-NOTE.txt` attributes OFL-derived glyph outlines. No fonts are included.
+- PyTorch, NumPy and `mahjong` versions: `requirements.txt`
+
+Source is published for technical review and evaluation. **No project-wide open-source license is granted** by this showcase. Dependencies and individual assets retain their own applicable rights.
+
+## Claims deliberately not made
+
+We do not claim a proven self-trained improvement over the frozen benchmark, a verified 1.5s p99 decision latency, complete independent reproduction from this repository alone, or that the browser game's public opponent is our own trained policy. We also do not claim a closed/finished FS9 study.
+
+The best entrypoints for reviewing any headline claim are [RESULTS](RESULTS.md), [FAILURE_ANALYSIS](FAILURE_ANALYSIS.md), and [REPRODUCIBILITY](REPRODUCIBILITY.md).

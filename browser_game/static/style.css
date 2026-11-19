@@ -1,0 +1,128 @@
+/* 麻雀卓 — shared design system (tokens, reset, buttons, badges, notices, toast).
+ * Theme: 夜の雀荘ラウンジ — indigo night glass panels, gold hairlines, jade felt, lantern-amber accents.
+ * Component styles live in their own flat files, linked after this one in index.html:
+ *   tiles.css (tile artwork)  table.css (#stage / table)  hud.css (in-game chrome, hand, actions, drawer, replay bar)
+ *   overlays.css (dialogs, kyoku / final results)  lobby.css (top screen)
+ * No external assets or fonts (CSP: style-src 'self'; no inline styles). */
+:root {
+  /* surfaces */
+  --bg-0: #080c1a;
+  --bg-1: #0f1630;
+  --bg-2: #18213f;
+  --panel: rgba(16, 23, 46, .88);
+  --panel-solid: #141c38;
+  --panel-2: rgba(30, 41, 74, .92);
+  --panel-hi: rgba(120, 150, 230, .10);
+  --line: rgba(160, 182, 235, .22);
+  --line-strong: rgba(160, 182, 235, .42);
+  --line-gold: rgba(232, 190, 110, .48);
+  /* text */
+  --text: #eef1f8;
+  --text-2: #bcc5dd;       /* AA on --bg-1 / --panel */
+  --muted: #909bb8;
+  --ink: #1a1f36;          /* dark text on light / gold surfaces */
+  /* accents */
+  --gold: #e8be6e;
+  --gold-2: #ffe1a0;
+  --gold-3: #b98a3a;
+  --gold-ink: #3a2504;
+  --amber: #ffb648;
+  --amber-2: #f08a1c;
+  --verm: #e0483a;
+  --verm-2: #b02a22;
+  --sky: #7fb4ff;
+  --plus: #ffd166;
+  --minus: #7fb4ff;
+  --ok: #5fd6a0;
+  --warn: #ffcf70;
+  --err: #ff8f80;
+  --focus: #ffe27a;
+  /* table */
+  --felt-hi: #2c8f79;
+  --felt: #1f6e5d;
+  --felt-lo: #14493f;
+  --felt-deep: #0c2f2a;
+  --frame-hi: #4a3a5e;
+  --frame: #2a2140;
+  --frame-lo: #171226;
+  /* call / action colours (buttons and callouts share them) */
+  --c-pon: #3f8cff;
+  --c-chi: #25b98a;
+  --c-kan: #9a6bff;
+  --c-riichi: #ff9a2e;
+  --c-win: #ff4b4b;
+  --c-pass: #66708c;
+  /* shape + type */
+  --radius: 12px;
+  --radius-s: 8px;
+  --shadow-panel: 0 1px 0 rgba(255, 255, 255, .07) inset, 0 24px 60px -24px rgba(0, 0, 0, .85);
+  --serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Noto Serif CJK JP", "Source Han Serif JP", serif;
+  --sans: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  --num: "Avenir Next Condensed", "DIN Alternate", "Roboto Condensed", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
+  font-family: var(--sans);
+  color: var(--text);
+  background: var(--bg-0);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; line-height: 1.55; -webkit-tap-highlight-color: transparent;
+  background:
+    radial-gradient(ellipse 80% 60% at 75% 0%, rgba(74, 96, 190, .28), transparent 70%),
+    radial-gradient(ellipse 70% 50% at 0% 100%, rgba(232, 190, 110, .08), transparent 70%),
+    linear-gradient(180deg, var(--bg-1) 0%, var(--bg-0) 100%);
+  background-attachment: fixed;
+}
+button, input, select { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skip-link { position: absolute; left: 8px; top: -80px; background: var(--gold-2); color: var(--ink); font-weight: 700; padding: 10px 14px; border-radius: 8px; z-index: 100; }
+.skip-link:focus { top: 8px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 6px rgba(4, 7, 18, .8); }
+main { flex: 1; width: 100%; min-height: 0; }
+main:focus { outline: none; }
+a { color: var(--gold-2); }
+code { background: rgba(255, 255, 255, .08); border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; font-family: var(--mono); font-size: .9em; color: var(--text); }
+.muted { color: var(--muted); }
+
+/* ---------------- buttons (generic). Game action buttons (.act) are in hud.css. */
+button { cursor: pointer; border-radius: 10px; border: 1px solid transparent; padding: 10px 16px; min-height: 44px; background: none; }
+button:disabled { cursor: not-allowed; }
+.primary, .secondary, .quiet { transition: background-color .15s ease, border-color .15s ease, transform .12s ease, box-shadow .15s ease, filter .15s ease; }
+/* confirm: lantern amber, dark ink */
+.primary { background: linear-gradient(180deg, #ffd27a 0%, var(--amber) 45%, var(--amber-2) 100%); color: var(--gold-ink); border-color: rgba(255, 236, 190, .8); font-weight: 800; letter-spacing: .06em;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .55) inset, 0 -2px 0 rgba(140, 70, 0, .28) inset, 0 10px 24px -12px rgba(240, 138, 28, .9); }
+.primary:hover:not(:disabled) { filter: brightness(1.07); transform: translateY(-1px); }
+.primary:active:not(:disabled) { transform: translateY(1px); filter: brightness(.96); }
+.primary:disabled { background: #46506b; border-color: #5b6684; color: #c3cbe0; box-shadow: none; }
+/* neutral: slate glass */
+.secondary { background: linear-gradient(180deg, rgba(120, 146, 220, .22), rgba(70, 90, 150, .2)); color: var(--text); border-color: var(--line-strong); font-weight: 600;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .1) inset; }
+.secondary:hover:not(:disabled) { background: linear-gradient(180deg, rgba(140, 166, 240, .32), rgba(86, 108, 176, .3)); border-color: var(--gold); }
+.secondary:disabled { opacity: .55; }
+.quiet { color: var(--text-2); border-color: transparent; }
+.quiet:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, .07); }
+.small { padding: 6px 12px; min-height: 40px; font-size: .9rem; }
+.danger { color: var(--err); }
+
+/* ---------------- badges + notices */
+.badge { display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; font-size: .74rem; font-weight: 700; letter-spacing: .04em; border: 1px solid var(--line-strong); color: var(--text-2); white-space: nowrap; }
+.b-done { color: #bff3da; border-color: rgba(95, 214, 160, .55); background: rgba(95, 214, 160, .12); }
+.b-active { color: var(--gold-ink); border-color: transparent; background: linear-gradient(180deg, #ffd27a, var(--amber)); }
+.b-partial { color: var(--warn); border-color: rgba(255, 207, 112, .5); background: rgba(255, 207, 112, .1); }
+.b-reveal { color: #d7c8ff; border-color: rgba(154, 107, 255, .6); background: rgba(154, 107, 255, .16); }
+.badge-riichi { color: #fff; border-color: transparent; background: linear-gradient(180deg, #ffb25a, var(--c-riichi)); }
+.notice { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; font-size: .88rem; border: 1px solid var(--line); background: rgba(255, 255, 255, .05); color: var(--text-2); }
+.notice-warn { border-color: rgba(255, 207, 112, .5); background: rgba(255, 207, 112, .1); color: #ffe9bd; }
+.notice ul { margin: 6px 0 0; padding-left: 1.2em; }
+
+/* ---------------- toast */
+.toast { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 200; max-width: min(92vw, 560px);
+  padding: 10px 18px; border-radius: 999px; background: rgba(10, 14, 30, .94); border: 1px solid var(--line-gold); color: var(--text); font-size: .9rem; text-align: center;
+  box-shadow: 0 12px 30px -10px rgba(0, 0, 0, .9); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

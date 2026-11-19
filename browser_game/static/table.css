@@ -1,0 +1,572 @@
+/* table.css — #stage and everything inside it (see style.css header).
+ *
+ * Geometry: #stage is a size container (HUD decides its box). #table fills it and holds
+ *   - .tbl-plane : the square playing surface (side --S), tilted with rotateX(--tilt) under
+ *                  perspective. All in-plane lengths are multiples of --u (= --S / 100).
+ *                  Seats are rotated copies of seat 0's frame (.seat.r1/.r2/.r3), as before.
+ *   - .rpanel    : screen-space round / dora panel, top-left.
+ *   - #callouts  : screen-space callout layer.
+ * Seat-local map (u):  console 35..65 · plate band 59.3..64.3 · riichi stick ~56.7 ·
+ *   river from (35, 66.4), 6 per row, 3 rows → ~90.6 · opponent strip 91.2..96.6 (x 12..89).
+ * No inner element is a size container, so every cq unit below resolves against #stage. */
+
+.stage {
+  container: mjstage / size;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.table {
+  /* landscape default (stage aspect >= 1) */
+  --tilt: 33deg;
+  --S: min(80cqw, 98cqh);
+  --u: calc(var(--S) / 100);
+  --cy: 53cqh;            /* where the plane centre sits (from the stage top) */
+  --tw-river: calc(var(--u) * 5.8);
+  --tw-strip: calc(var(--u) * 4);
+  --lean-across: -100deg; /* standing hands: a little past vertical, top tipped to the owner */
+  --lean-side: -106deg;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  perspective: calc(var(--S) * 2.6);
+  perspective-origin: 50% calc(var(--cy) - var(--S) * .18);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ---------------------------------------------------------------- the plane */
+.tbl-plane {
+  position: absolute;
+  left: calc(50% - var(--S) / 2);
+  top: calc(var(--cy) - var(--S) / 2);
+  width: var(--S);
+  height: var(--S);
+  transform: rotateX(var(--tilt));
+  transform-style: preserve-3d;
+}
+
+/* plum lacquered wood frame with a gold hairline and a soft rim light */
+.tbl-frame {
+  position: absolute;
+  inset: calc(var(--u) * -3.6);
+  border-radius: calc(var(--u) * 3.4);
+  transform-style: preserve-3d;
+  background:
+    linear-gradient(180deg, rgba(255, 220, 170, .16) 0%, rgba(255, 220, 170, 0) 9%),
+    repeating-linear-gradient(97deg, rgba(255, 255, 255, .025) 0 calc(var(--u) * .5), rgba(0, 0, 0, .05) calc(var(--u) * .5) calc(var(--u) * 1.3)),
+    linear-gradient(150deg, var(--frame-hi) 0%, var(--frame) 38%, #211833 70%, var(--frame-lo) 100%);
+  box-shadow:
+    inset 0 0 0 max(1px, calc(var(--u) * .18)) rgba(232, 190, 110, .45),
+    inset 0 calc(var(--u) * .5) calc(var(--u) * .4) rgba(255, 226, 180, .18),
+    inset 0 calc(var(--u) * -.6) calc(var(--u) * 1) rgba(0, 0, 0, .5),
+    0 0 calc(var(--u) * 2.5) rgba(255, 196, 120, .12),
+    0 calc(var(--u) * 2) calc(var(--u) * 6) rgba(0, 0, 0, .7);
+}
+/* the near edge's apron: gives the table visible thickness towards the viewer */
+.tbl-frame::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--u) * 1.4);
+  right: calc(var(--u) * 1.4);
+  top: 100%;
+  height: calc(var(--u) * 3.2);
+  transform-origin: 50% 0;
+  transform: rotateX(-90deg);
+  border-radius: 0 0 calc(var(--u) * 1.2) calc(var(--u) * 1.2);
+  background: linear-gradient(180deg, #3a2c50 0%, #1d1530 55%, #0d0a18 100%);
+  box-shadow: inset 0 max(1px, calc(var(--u) * .15)) 0 rgba(232, 190, 110, .35);
+}
+
+/* jade felt */
+.tbl-felt {
+  position: absolute;
+  inset: 0;
+  border-radius: calc(var(--u) * 1.6);
+  background:
+    radial-gradient(ellipse 58% 58% at 50% 50%, rgba(120, 230, 200, .13) 0%, rgba(120, 230, 200, 0) 70%),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, .018) 0 2px, rgba(0, 0, 0, .025) 2px 4px),
+    radial-gradient(ellipse 85% 85% at 50% 50%, var(--felt-hi) 0%, var(--felt) 42%, var(--felt-lo) 80%, var(--felt-deep) 100%);
+  box-shadow:
+    inset 0 0 0 max(1px, calc(var(--u) * .14)) rgba(0, 0, 0, .55),
+    inset 0 0 calc(var(--u) * 5) rgba(0, 0, 0, .5);
+}
+/* faint printed square around the console area */
+.tbl-felt::after {
+  content: "";
+  position: absolute;
+  left: 32.6%;
+  top: 32.6%;
+  width: 34.8%;
+  height: 34.8%;
+  border-radius: calc(var(--u) * 2.4);
+  border: max(1px, calc(var(--u) * .14)) solid rgba(230, 255, 245, .09);
+}
+
+/* ---------------------------------------------------------------- center console */
+.center {
+  position: absolute;
+  left: calc(var(--u) * 35);
+  top: calc(var(--u) * 35);
+  width: calc(var(--u) * 30);
+  height: calc(var(--u) * 30);
+  border-radius: calc(var(--u) * 2.2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * .2);
+  padding-bottom: calc(var(--u) * 1.2);
+  text-align: center;
+  color: var(--text);
+  cursor: pointer;
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 20%, rgba(120, 150, 230, .16), rgba(120, 150, 230, 0) 70%),
+    linear-gradient(160deg, rgba(28, 37, 72, .95) 0%, rgba(12, 17, 38, .97) 60%, rgba(6, 9, 22, .98) 100%);
+  border: max(1px, calc(var(--u) * .2)) solid var(--line-gold);
+  box-shadow:
+    0 0 0 max(1px, calc(var(--u) * .5)) rgba(4, 8, 20, .5),
+    inset 0 max(1px, calc(var(--u) * .2)) 0 rgba(255, 255, 255, .08),
+    inset 0 0 calc(var(--u) * 3) rgba(0, 0, 0, .6),
+    0 calc(var(--u) * 1) calc(var(--u) * 2.6) rgba(0, 0, 0, .55);
+  -webkit-tap-highlight-color: transparent;
+}
+.center:focus { outline: none; }
+.center:focus-visible { outline: max(2px, calc(var(--u) * .4)) solid var(--focus); outline-offset: max(2px, calc(var(--u) * .3)); }
+.c-round2 {
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: calc(var(--u) * 2.3);
+  letter-spacing: .1em;
+  line-height: 1.1;
+  color: var(--text-2);
+}
+.c-wall {
+  display: flex;
+  align-items: baseline;
+  gap: calc(var(--u) * .4);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.c-wall .lbl { font-size: calc(var(--u) * 1.8); color: var(--text-2); letter-spacing: .1em; }
+.c-wall .num {
+  font-family: var(--num);
+  font-weight: 800;
+  font-size: calc(var(--u) * 6.4);
+  color: var(--gold-2);
+  text-shadow: 0 0 calc(var(--u) * 1.4) rgba(255, 200, 100, .35), 0 calc(var(--u) * .2) 0 rgba(0, 0, 0, .6);
+}
+.c-wall.low .num { color: #ffb08a; text-shadow: 0 0 calc(var(--u) * 1.4) rgba(255, 110, 80, .5), 0 calc(var(--u) * .2) 0 rgba(0, 0, 0, .6); }
+.table.show-diff .center { border-color: var(--sky); box-shadow: 0 0 0 max(1px, calc(var(--u) * .5)) rgba(127, 180, 255, .25), inset 0 0 calc(var(--u) * 3) rgba(0, 0, 0, .6), 0 0 calc(var(--u) * 3) rgba(127, 180, 255, .3); }
+.table.show-diff .c-round2::after { content: " 点差"; color: var(--sky); }
+
+/* ---------------------------------------------------------------- seats (rotated frames) */
+.seats {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+.seat {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+/* --tsx/--tsy: tile thickness always towards the viewer (screen bottom) in the seat's local frame */
+.seat.r1 { transform: rotate(-90deg); --tsx: -1; --tsy: 0; --lean: var(--lean-side); }
+.seat.r2 { transform: rotate(180deg); --tsx: 0; --tsy: -1; --lean: var(--lean-across); }
+.seat.r3 { transform: rotate(90deg); --tsx: 1; --tsy: 0; --lean: var(--lean-side); }
+
+/* score plate on this seat's edge of the console */
+.plate {
+  position: absolute;
+  left: calc(var(--u) * 40.3);
+  width: calc(var(--u) * 19.4);
+  top: calc(var(--u) * 59.3);
+  height: calc(var(--u) * 5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * .7);
+  padding: 0 calc(var(--u) * .6);
+  border-radius: calc(var(--u) * 1) calc(var(--u) * 1) calc(var(--u) * .5) calc(var(--u) * .5);
+  color: var(--text);
+  line-height: 1;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, .035);
+  box-shadow: inset 0 0 0 max(1px, calc(var(--u) * .1)) rgba(160, 182, 235, .14);
+}
+.plate .wind {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: calc(var(--u) * 3.1);
+  height: calc(var(--u) * 3.1);
+  border-radius: 50%;
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: calc(var(--u) * 1.9);
+  color: var(--text);
+  border: max(1px, calc(var(--u) * .18)) solid rgba(220, 228, 250, .55);
+  background: rgba(0, 0, 0, .3);
+}
+.plate .wind.oya {
+  color: #fff;
+  border-color: var(--gold-2);
+  background: radial-gradient(circle at 40% 35%, #ff7a5c, var(--verm-2));
+  box-shadow: 0 0 calc(var(--u) * .8) rgba(255, 120, 90, .5);
+}
+.plate .pname {
+  font-size: calc(var(--u) * 1.4);
+  color: var(--text-2);
+  max-width: calc(var(--u) * 6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* the dealer is marked by the red wind disc (the plate's aria-label says 親); the text mark stays for no-CSS */
+.plate .oya-mark { display: none; }
+.plate .pscore,
+.plate .pdiff {
+  font-family: var(--num);
+  font-weight: 800;
+  font-size: calc(var(--u) * 2.35);
+  letter-spacing: .01em;
+  font-variant-numeric: tabular-nums;
+}
+.plate .pdiff { display: none; }
+.table.show-diff .plate .pscore { display: none; }
+.table.show-diff .plate .pdiff { display: inline; }
+.plate .pdiff.plus { color: var(--plus); }
+.plate .pdiff.minus { color: var(--minus); }
+.plate.me .pname { color: var(--gold); }
+.plate.turn {
+  background: linear-gradient(0deg, rgba(232, 190, 110, .32), rgba(232, 190, 110, .06));
+  box-shadow: inset 0 0 0 max(1px, calc(var(--u) * .12)) rgba(255, 225, 160, .5), 0 0 calc(var(--u) * 2) rgba(255, 200, 100, .3);
+}
+.plate.turn .pscore { color: var(--gold-2); }
+/* lit console edge for whose turn it is */
+.turn-light {
+  position: absolute;
+  left: calc(var(--u) * 37);
+  width: calc(var(--u) * 26);
+  top: calc(var(--u) * 64.4);
+  height: calc(var(--u) * .6);
+  border-radius: 99px;
+  background: linear-gradient(90deg, rgba(255, 225, 160, 0), var(--gold-2) 20%, #fff6dc 50%, var(--gold-2) 80%, rgba(255, 225, 160, 0));
+  box-shadow: 0 0 calc(var(--u) * 1.6) calc(var(--u) * .3) rgba(255, 200, 100, .7);
+  animation: turn-light 1.6s ease-in-out infinite alternate;
+}
+@keyframes turn-light { from { opacity: .65; } to { opacity: 1; } }
+
+/* 1000-point riichi stick laid in front of the player (inside the console edge) */
+.rstick {
+  position: absolute;
+  left: calc(var(--u) * 42.5);
+  width: calc(var(--u) * 15);
+  top: calc(var(--u) * 57.1);
+  height: calc(var(--u) * 1.2);
+  border-radius: 99px;
+  background: linear-gradient(180deg, #ffffff 0%, #f1ecdf 55%, #cfc6b0 100%);
+  box-shadow: 0 calc(var(--u) * .2 * var(--tsy, 1)) 0 #9c937e, 0 calc(var(--u) * .3) calc(var(--u) * .6) rgba(0, 0, 0, .55);
+  animation: rstick-in .4s ease-out both;
+}
+.rstick .dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--u) * .78);
+  height: calc(var(--u) * .78);
+  margin: calc(var(--u) * -.39) 0 0 calc(var(--u) * -.39);
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #ff6a5a, #c01e20);
+}
+@keyframes rstick-in { from { opacity: 0; transform: scaleX(.3); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- rivers */
+.river {
+  position: absolute;
+  left: calc(var(--u) * 35);
+  top: calc(var(--u) * 66.4);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * .25);
+}
+.rrow {
+  display: flex;
+  align-items: flex-end;
+  height: calc(var(--tw-river) * 1.36);
+  gap: calc(var(--u) * .14);
+  white-space: nowrap;
+}
+.river .tile { --w: var(--tw-river); }
+/* the unlimited 3rd row runs right (free space up to x≈90u), then shrinks; every discard stays visible */
+.rrow:nth-child(3):has(> .tile:nth-child(10)) > .tile { --w: calc(var(--u) * 4.7); }
+.rrow:nth-child(3):has(> .tile:nth-child(12)) > .tile { --w: calc(var(--u) * 4); }
+.rrow:nth-child(3):has(> .tile:nth-child(14)) > .tile { --w: calc(var(--u) * 3.3); }
+
+/* ---------------------------------------------------------------- opponents: hand + melds on their edge */
+.strip {
+  position: absolute;
+  left: calc(var(--u) * 11);
+  right: calc(var(--u) * 10.5);
+  top: calc(var(--u) * 91.2);
+  height: calc(var(--tw-strip) * 1.36);
+  display: flex;
+  align-items: flex-end;
+  gap: calc(var(--u) * 1.2);
+  transform-style: preserve-3d;
+}
+.strip .tile { --w: var(--tw-strip); }
+.omelds .tile { --w: calc(var(--u) * 4.3); }
+.ohand {
+  display: inline-flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 0;
+}
+.ohand > .odrawn { margin-left: calc(var(--tw-strip) * .35); }
+.omelds {
+  margin-left: auto;
+  display: inline-flex;
+  flex: none;
+  align-items: flex-end;
+  gap: calc(var(--u) * .8);
+}
+/* concealed: the hand stands up at the table edge (backs towards the centre) */
+.strip:not(.open) .ohand {
+  transform-origin: 50% 100%;
+  transform: rotateX(var(--lean, -100deg));
+  transform-style: preserve-3d;
+}
+.strip:not(.open) .ohand > .tile {
+  transform-style: preserve-3d;
+  border-radius: calc(var(--tw) * .08);
+  box-shadow:
+    inset 0 0 0 max(.6px, calc(var(--tw) * .02)) rgba(8, 16, 50, .8),
+    inset calc(var(--tw) * .06) 0 calc(var(--tw) * .05) rgba(200, 220, 255, .25),
+    inset calc(var(--tw) * -.06) 0 calc(var(--tw) * .05) rgba(0, 0, 20, .35);
+}
+/* top of each standing tile: lapis back layer + ivory body (tile depth ≈ .78w) */
+.strip:not(.open) .ohand > .tile::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(var(--tw) * .78);
+  transform-origin: 50% 0;
+  transform: rotateX(90deg);
+  border-radius: calc(var(--tw) * .08);
+  background: linear-gradient(180deg, #2d4a9c 0%, #3a5bb6 30%, #e9dfc6 34%, #fbf6e8 70%, #e2d6b8 100%);
+  box-shadow: inset 0 0 0 max(.5px, calc(var(--tw) * .02)) rgba(60, 50, 30, .45);
+}
+/* revealed hand lies face up, a little larger, slightly lifted for legibility */
+.strip.open { gap: calc(var(--u) * 1); top: calc(var(--u) * 92.3); }
+.strip.open .ohand .tile { --w: calc(var(--u) * 4.5); }
+.strip.open .ohand { filter: drop-shadow(0 0 calc(var(--u) * .8) rgba(255, 230, 160, .35)); }
+
+/* ---------------------------------------------------------------- screen-space round / dora panel */
+.rpanel {
+  position: absolute;
+  left: clamp(6px, 1.4cqmin, 16px);
+  top: clamp(6px, 1.4cqmin, 16px);
+  z-index: 4;
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-areas: "round sub" "dora dora";
+  align-items: center;
+  gap: clamp(3px, 1cqmin, 8px) clamp(6px, 1.6cqmin, 14px);
+  padding: clamp(5px, 1.3cqmin, 12px) clamp(7px, 1.6cqmin, 14px) clamp(6px, 1.5cqmin, 12px);
+  border-radius: clamp(8px, 1.6cqmin, 14px);
+  background: linear-gradient(160deg, rgba(24, 32, 64, .9), rgba(8, 12, 28, .9));
+  border: 1px solid var(--line-gold);
+  box-shadow: var(--shadow-panel), 0 0 0 1px rgba(0, 0, 0, .35);
+  color: var(--text);
+  line-height: 1.1;
+  pointer-events: auto;
+}
+.rp-round {
+  grid-area: round;
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: clamp(16px, 4.6cqmin, 34px);
+  letter-spacing: .06em;
+  color: var(--gold-2);
+  text-shadow: 0 0 .5em rgba(255, 200, 100, .25), 0 1px 0 rgba(0, 0, 0, .6);
+  white-space: nowrap;
+}
+.rp-sub {
+  grid-area: sub;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(1px, .5cqmin, 4px);
+  font-size: clamp(10px, 2.2cqmin, 15px);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rp-sub > span { display: inline-flex; align-items: center; gap: .45em; }
+.c-kyotaku.has { color: var(--gold-2); }
+.stick-ico {
+  position: relative;
+  flex: none;
+  width: 2.1em;
+  height: .42em;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #fff, #d9d1bd);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+}
+.stick-ico.s1000::after { content: ""; position: absolute; left: 50%; top: 50%; width: .3em; height: .3em; margin: -.15em 0 0 -.15em; border-radius: 50%; background: #d4252a; }
+.stick-ico.s100 { background: radial-gradient(circle, #222 0 .06em, transparent .07em) 0 50% / .35em .42em repeat-x, linear-gradient(180deg, #fff, #d9d1bd); }
+.rp-dora { grid-area: dora; display: flex; align-items: center; gap: clamp(4px, 1cqmin, 8px); }
+.rp-lbl {
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: clamp(10px, 2.1cqmin, 14px);
+  color: var(--text-2);
+  writing-mode: vertical-rl;
+  letter-spacing: .1em;
+}
+.c-dora {
+  display: flex;
+  gap: clamp(1px, .35cqmin, 3px);
+  padding: clamp(3px, .8cqmin, 6px) clamp(3px, .8cqmin, 6px) clamp(5px, 1.1cqmin, 9px);
+  border-radius: clamp(5px, 1cqmin, 8px);
+  background: rgba(0, 0, 0, .32);
+  box-shadow: inset 0 0 0 1px rgba(232, 190, 110, .2);
+}
+.c-dora .tile { --w: clamp(15px, 4.3cqmin, 32px); }
+
+/* ---------------------------------------------------------------- call callouts (screen space) */
+.callout-layer { position: absolute; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; }
+.callout {
+  --cc: var(--gold);
+  font-size: clamp(30px, 11cqmin, 112px);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max-content;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+}
+.callout[data-kind="pon"] { --cc: var(--c-pon); }
+.callout[data-kind="chi"] { --cc: var(--c-chi); }
+.callout[data-kind="kan"] { --cc: var(--c-kan); }
+.callout[data-kind="riichi"] { --cc: var(--c-riichi); }
+.callout[data-kind="win"] { --cc: var(--c-win); }
+/* near each seat, but always fully inside the stage (1.75em ≈ half of a 3-character word) */
+.callout.c0 { top: min(calc(var(--cy) + var(--S) * .27), calc(100% - .75em)); }
+.callout.c2 { top: max(calc(var(--cy) - var(--S) * .3), .75em); }
+.callout.c1 { left: min(calc(50% + var(--S) * .3), calc(100% - 1.75em)); top: calc(var(--cy) - var(--S) * .02); }
+.callout.c3 { left: max(calc(50% - var(--S) * .3), 1.75em); top: calc(var(--cy) - var(--S) * .02); }
+.callout.cx { top: min(var(--cy), calc(100% - .75em)); }
+.co-text,
+.co-streak,
+.co-flash { grid-area: 1 / 1; }
+.co-text {
+  position: relative;
+  font-family: var(--serif);
+  font-weight: 900;
+  font-size: 1em;
+  line-height: 1;
+  letter-spacing: .06em;
+  white-space: nowrap;
+  color: #fffaf0;
+  -webkit-text-stroke: max(1.5px, .045em) color-mix(in srgb, var(--cc) 70%, #000);
+  paint-order: stroke fill;
+  text-shadow:
+    0 .04em 0 color-mix(in srgb, var(--cc) 55%, #000),
+    0 .08em 0 color-mix(in srgb, var(--cc) 35%, #000),
+    0 0 .18em var(--cc),
+    0 0 .5em color-mix(in srgb, var(--cc) 70%, transparent),
+    0 .14em .3em rgba(0, 0, 0, .6);
+  transform: skewX(-9deg);
+  animation: co-text 1.1s cubic-bezier(.2, .8, .3, 1) forwards;
+}
+/* speed streak behind the word */
+.co-streak {
+  width: clamp(160px, 46cqmin, 520px);
+  height: clamp(18px, 5.5cqmin, 56px);
+  transform: skewX(-24deg);
+  background:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--cc) 85%, #fff) 30%, #fff 50%, color-mix(in srgb, var(--cc) 85%, #fff) 70%, transparent 100%);
+  opacity: 0;
+  filter: blur(.5px);
+  animation: co-streak 1.1s ease-out forwards;
+}
+/* radial flash */
+.co-flash {
+  width: clamp(120px, 34cqmin, 380px);
+  height: clamp(120px, 34cqmin, 380px);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, .85) 0%, color-mix(in srgb, var(--cc) 70%, transparent) 30%, transparent 68%);
+  opacity: 0;
+  animation: co-flash .7s ease-out forwards;
+}
+@keyframes co-text {
+  0% { opacity: 0; transform: skewX(-9deg) scale(2.1); filter: blur(4px); }
+  14% { opacity: 1; transform: skewX(-9deg) scale(.92); filter: none; }
+  24% { transform: skewX(-9deg) scale(1.04); }
+  34% { transform: skewX(-9deg) scale(1); }
+  80% { opacity: 1; transform: skewX(-9deg) scale(1.02); }
+  100% { opacity: 0; transform: skewX(-9deg) scale(1.08) translateY(-.15em); }
+}
+@keyframes co-streak {
+  0% { opacity: 0; transform: skewX(-24deg) scaleX(.1); }
+  12% { opacity: .95; transform: skewX(-24deg) scaleX(1.05); }
+  40% { opacity: .55; transform: skewX(-24deg) scaleX(1.2) scaleY(.5); }
+  100% { opacity: 0; transform: skewX(-24deg) scaleX(1.35) scaleY(.2); }
+}
+@keyframes co-flash {
+  0% { opacity: 0; transform: scale(.2); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.4); }
+}
+.callout.reduced .co-streak,
+.callout.reduced .co-flash { display: none; }
+.callout.reduced .co-text { animation: co-fade .9s ease-out forwards; transform: skewX(-9deg); }
+@keyframes co-fade { 0% { opacity: 0; } 15% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+
+/* ---------------------------------------------------------------- stage aspects */
+/* wide desktop: a little more tilt, height-bound */
+@container mjstage (min-aspect-ratio: 17 / 10) {
+  .table { --tilt: 36deg; --S: min(70cqw, 104cqh); --cy: 52cqh; }
+}
+/* near-square / tall: flatter tilt, table sits at the bottom; the round panel lives above it */
+@container mjstage (max-aspect-ratio: 23 / 20) {
+  .table { --tilt: 25deg; --S: min(88cqw, 90cqh); --cy: calc(100cqh - var(--S) * .47); --lean-side: -98deg; }
+}
+@container mjstage (max-aspect-ratio: 9 / 10) {
+  .table { --tilt: 20deg; --S: min(95cqw, 86cqh); --lean-side: -94deg; --lean-across: -96deg; perspective: calc(var(--S) * 4);
+    /* centred in the space under the round panel (~84px), never lower than bottom-aligned */
+    --cy: min(calc(50cqh + 46px), calc(100cqh - var(--S) * .5)); }
+}
+/* small stages: plates keep wind + score only, with a legibility floor */
+@container mjstage (max-width: 620px) {
+  .plate .pname { display: none; }
+  .plate .pscore, .plate .pdiff { font-size: max(9.5px, calc(var(--u) * 2.6)); }
+  .plate .wind { width: max(12px, calc(var(--u) * 3.2)); height: max(12px, calc(var(--u) * 3.2)); font-size: max(8px, calc(var(--u) * 2)); }
+}
+/* tiny stages: the panel gets compact */
+@container mjstage (max-height: 420px) {
+  .rpanel { grid-template-areas: "round dora" "sub sub"; gap: 2px 6px; padding: 4px 6px 5px; }
+  .rp-round { font-size: 15px; }
+  .rp-sub { flex-direction: row; gap: 8px; font-size: 10px; }
+  .rp-lbl { display: none; }
+  .c-dora { padding: 2px 2px 4px; }
+  .c-dora .tile { --w: 13px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-light, .rstick { animation: none; }
+  .co-streak, .co-flash { display: none; }
+  .co-text { animation: co-fade .9s ease-out forwards; }
+}
+@media (forced-colors: active) {
+  .center, .rpanel, .plate { border: 1px solid CanvasText; }
+  .plate.turn { outline: 3px solid Highlight; }
+  .turn-light { background: Highlight; }
+}
