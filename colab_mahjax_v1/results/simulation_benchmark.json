@@ -1,0 +1,146 @@
+{
+  "jax_version": "0.11.1",
+  "devices": [
+    "cuda:0"
+  ],
+  "mahjax_version": "0.3.3",
+  "mahjax_exports": [
+    "Action",
+    "Array",
+    "Env",
+    "EnvId",
+    "GameConfig",
+    "Hand",
+    "Meld",
+    "NO_RED",
+    "PRNGKey",
+    "RED",
+    "River",
+    "State",
+    "Tile",
+    "Yaku",
+    "available_envs",
+    "common",
+    "core",
+    "default_state",
+    "mahjong_3p",
+    "mahjong_4p",
+    "make",
+    "rule_based_player"
+  ],
+  "available_envs": [
+    "no_red_4p",
+    "red_4p",
+    "no_red_3p",
+    "red_3p"
+  ],
+  "chosen_env": "red_4p",
+  "env_type": "Mahjong4p",
+  "num_actions": 87,
+  "num_players": 4,
+  "observation_shape": [
+    "hand",
+    "is_red",
+    "last_draw",
+    "shanten_count",
+    "discard_shanten",
+    "can_win",
+    "discard_can_win",
+    "furiten",
+    "is_discard_node",
+    "melds",
+    "action_history",
+    "scores",
+    "round",
+    "round_limit",
+    "honba",
+    "kyotaku",
+    "prevalent_wind",
+    "seat_wind",
+    "dora_indicators",
+    "ippatsu",
+    "riichi",
+    "is_hand_concealed",
+    "wall_remaining",
+    "tiles_seen",
+    "target",
+    "last_player"
+  ],
+  "env_attrs": [
+    "ID_SUFFIX",
+    "NO_RED",
+    "RED",
+    "State",
+    "game_config",
+    "id",
+    "init",
+    "logic",
+    "num_actions",
+    "num_players",
+    "observation",
+    "observation_shape",
+    "observe",
+    "observe_func",
+    "observe_privileged",
+    "observe_privileged_func",
+    "one_round",
+    "order_points",
+    "round_end",
+    "round_limit",
+    "round_mode",
+    "step",
+    "version"
+  ],
+  "state_fields": {
+    "current_player": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    "legal_action_mask": {
+      "shape": [
+        87
+      ],
+      "dtype": "bool"
+    },
+    "pending_rewards": {
+      "shape": [
+        4
+      ],
+      "dtype": "float32"
+    },
+    "pending_winners": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    "rewards": {
+      "shape": [
+        4
+      ],
+      "dtype": "float32"
+    },
+    "step_count": {
+      "shape": [],
+      "dtype": "int32"
+    },
+    "terminated": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    "truncated": {
+      "shape": [],
+      "dtype": "bool"
+    }
+  },
+  "benchmark": {
+    "batch_size": 1024,
+    "n_steps": 500,
+    "compile_sec": 82.73,
+    "elapsed_sec": 16.959,
+    "steps_per_sec": 30190.2,
+    "completed_games": 65,
+    "games_per_sec": 3.83,
+    "est_games_per_hour": 13798.0
+  }
+}

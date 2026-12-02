@@ -1,0 +1,439 @@
+{
+  "jax_devices": [
+    "cuda:0"
+  ],
+  "mahjax_version": "0.3.3",
+  "state_tree_fields": {
+    ".current_player": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".legal_action_mask": {
+      "shape": [
+        87
+      ],
+      "dtype": "bool"
+    },
+    ".players.hand": {
+      "shape": [
+        4,
+        34
+      ],
+      "dtype": "int8"
+    },
+    ".players.hand_with_red": {
+      "shape": [
+        4,
+        37
+      ],
+      "dtype": "int8"
+    },
+    ".players.hand_ids": {
+      "shape": [
+        4,
+        14
+      ],
+      "dtype": "int16"
+    },
+    ".players.legal_action_mask": {
+      "shape": [
+        4,
+        87
+      ],
+      "dtype": "bool"
+    },
+    ".players.can_win": {
+      "shape": [
+        4,
+        34
+      ],
+      "dtype": "bool"
+    },
+    ".players.has_yaku": {
+      "shape": [
+        4,
+        2
+      ],
+      "dtype": "bool"
+    },
+    ".players.fan": {
+      "shape": [
+        4,
+        2
+      ],
+      "dtype": "int32"
+    },
+    ".players.fu": {
+      "shape": [
+        4,
+        2
+      ],
+      "dtype": "int32"
+    },
+    ".players.melds": {
+      "shape": [
+        4,
+        4
+      ],
+      "dtype": "uint16"
+    },
+    ".players.meld_counts": {
+      "shape": [
+        4
+      ],
+      "dtype": "int8"
+    },
+    ".players.river": {
+      "shape": [
+        4,
+        24
+      ],
+      "dtype": "uint16"
+    },
+    ".players.discard_counts": {
+      "shape": [
+        4
+      ],
+      "dtype": "int8"
+    },
+    ".players.riichi": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.riichi_declared": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.double_riichi": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.ippatsu": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.furiten_by_discard": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.furiten_by_pass": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.is_hand_concealed": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.pon": {
+      "shape": [
+        4,
+        34
+      ],
+      "dtype": "int32"
+    },
+    ".players.has_won": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".players.n_kan": {
+      "shape": [
+        4
+      ],
+      "dtype": "int8"
+    },
+    ".players.has_nagashi_mangan": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".round_state.action_history": {
+      "shape": [
+        3,
+        200
+      ],
+      "dtype": "int8"
+    },
+    ".round_state.round_step": {
+      "shape": [],
+      "dtype": "int32"
+    },
+    ".round_state.history_overflow": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.round": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.round_limit": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.terminated_round": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.honba": {
+      "shape": [],
+      "dtype": "int32"
+    },
+    ".round_state.kyotaku": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.init_wind": {
+      "shape": [
+        4
+      ],
+      "dtype": "int8"
+    },
+    ".round_state.seat_wind": {
+      "shape": [
+        4
+      ],
+      "dtype": "int8"
+    },
+    ".round_state.dealer": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.order_points": {
+      "shape": [
+        4
+      ],
+      "dtype": "int32"
+    },
+    ".round_state.score": {
+      "shape": [
+        4
+      ],
+      "dtype": "int32"
+    },
+    ".round_state.deck": {
+      "shape": [
+        136
+      ],
+      "dtype": "int8"
+    },
+    ".round_state.next_deck_ix": {
+      "shape": [],
+      "dtype": "int32"
+    },
+    ".round_state.last_deck_ix": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.draw_next": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.last_draw": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.last_player": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.dora_indicators": {
+      "shape": [
+        5
+      ],
+      "dtype": "int8"
+    },
+    ".round_state.ura_dora_indicators": {
+      "shape": [
+        5
+      ],
+      "dtype": "int8"
+    },
+    ".round_state.is_abortive_draw_normal": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.dummy_count": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.is_haitei": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.target": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.n_kan_doras": {
+      "shape": [],
+      "dtype": "int8"
+    },
+    ".round_state.kan_declared": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.can_after_kan": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".round_state.can_robbing_kan": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".step_count": {
+      "shape": [],
+      "dtype": "int32"
+    },
+    ".rewards": {
+      "shape": [
+        4
+      ],
+      "dtype": "float32"
+    },
+    ".pending_rewards": {
+      "shape": [
+        4
+      ],
+      "dtype": "float32"
+    },
+    ".pending_winners": {
+      "shape": [
+        4
+      ],
+      "dtype": "bool"
+    },
+    ".terminated": {
+      "shape": [],
+      "dtype": "bool"
+    },
+    ".truncated": {
+      "shape": [],
+      "dtype": "bool"
+    }
+  },
+  "game_config": {
+    "allow_double_ron": "True",
+    "enable_ippatsu": "True",
+    "enable_kan_dora": "True",
+    "enable_pao": "True",
+    "enable_special_abortive_draw": "True",
+    "enable_ura_dora": "True",
+    "use_red_fives": "True"
+  },
+  "action_history_info": {
+    "action_history_shape": [
+      3,
+      200
+    ],
+    "action_history_dtype": "int8",
+    "num_actions": 87,
+    "action_enum": {
+      "CHI_L": "78",
+      "CHI_L_RED": "79",
+      "CHI_M": "80",
+      "CHI_M_RED": "81",
+      "CHI_R": "82",
+      "CHI_R_RED": "83",
+      "DUMMY": "86",
+      "KYUUSHU": "85",
+      "NUM_ACTION": "87",
+      "OPEN_KAN": "77",
+      "PASS": "84",
+      "PON": "75",
+      "PON_RED": "76",
+      "RIICHI": "72",
+      "RON": "74",
+      "TSUMO": "73",
+      "TSUMOGIRI": "71"
+    }
+  },
+  "can_replace_scores": true,
+  "zero_base_grp": {
+    "games": 480,
+    "kyoku_states": 3527,
+    "val_r2": 0.3853,
+    "val_mse": 0.34149
+  },
+  "snr_benchmark": {
+    "n_states": 128,
+    "k_cands": 4,
+    "m_oracle": 32,
+    "signal_var": 0.004633,
+    "estimators": [
+      {
+        "name": "1_hanchan_mc",
+        "noise_var": 0.400657,
+        "signal_var": 0.004633,
+        "snr": 0.0116,
+        "cost_sec_for_NK": 19.4334,
+        "snr_per_gpu_sec": 0.0006,
+        "corr_with_A_star": 0.2151
+      },
+      {
+        "name": "2_hanchan_pub_v",
+        "noise_var": 0.401123,
+        "signal_var": 0.004633,
+        "snr": 0.0116,
+        "cost_sec_for_NK": 19.4334,
+        "snr_per_gpu_sec": 0.0006,
+        "corr_with_A_star": 0.1052
+      },
+      {
+        "name": "3_kyoku_score_delta",
+        "noise_var": 0.113088,
+        "signal_var": 0.004633,
+        "snr": 0.041,
+        "cost_sec_for_NK": 2.3422,
+        "snr_per_gpu_sec": 0.0175,
+        "corr_with_A_star": 0.4679
+      },
+      {
+        "name": "4_kyoku_grp_indep",
+        "noise_var": 0.034697,
+        "signal_var": 0.004633,
+        "snr": 0.1335,
+        "cost_sec_for_NK": 2.3422,
+        "snr_per_gpu_sec": 0.057,
+        "corr_with_A_star": 0.4837
+      },
+      {
+        "name": "5_kyoku_grp_crn",
+        "noise_var": 0.022718,
+        "signal_var": 0.004633,
+        "snr": 0.2039,
+        "cost_sec_for_NK": 2.3667,
+        "snr_per_gpu_sec": 0.0862,
+        "corr_with_A_star": 1.0
+      },
+      {
+        "name": "5b_kyoku_score_crn",
+        "noise_var": 0.076936,
+        "signal_var": 0.004633,
+        "snr": 0.0602,
+        "cost_sec_for_NK": 2.3667,
+        "snr_per_gpu_sec": 0.0254,
+        "corr_with_A_star": 0.9005
+      }
+    ],
+    "ratio_4_over_1_snr_per_sec": 95.0,
+    "ratio_5_over_1_snr_per_sec": 143.67,
+    "crn_var_red_vs_indep": 1.53,
+    "go_nogo_gate_10x": "GO"
+  }
+}

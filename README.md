@@ -1,77 +1,78 @@
-# Riichi Mahjong AI: Research, Engineering, and Reproducibility
+# Mahjong AI Research | JAX-native self-play
 
-**A real, multi-track AI research project.** A 202M-parameter event-memory Transformer, self-play and teacher-distillation experiments, native Mortal-policy fine-tuning, an audited Colab execution pipeline, LLM decision-agent experiments, and a local playable mahjong table.
+**Compute-efficient reinforcement learning for multiplayer imperfect-information games.**
 
-> **Status as of 2026-11-17:** We have not established a reproducible strength improvement over the chosen frozen baseline from our own additional training. The research results include significant regressions, null results, and successful engineering verifications. Those distinctions are intentional.
+An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play from random initialization, variance reduction and reproducible evaluation.
 
-日本語: [研究概要・現在地](docs/OVERVIEW_JA.md)
+**Research update: 2026-12-02 (JST).** The current JAX/Mahjax experiments show substantial improvement against a fixed shanten-based rule policy. We have **not** yet established superiority over the frozen Mortal V4 benchmark on independent holdouts, nor verified TPU performance.
 
-## Why this repository exists
+日本語: [最新の研究概要](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
 
-This is a **public, safety-reviewed research and source-code showcase**, consolidated from an ongoing private working project. It is meant for technical review, autonomous engineering-agent evaluation, and honest discussion of difficult experimental work. It is not a complete, independently reproducible release of every experiment.
+## Latest experimental evidence
 
-Unlike a typical benchmark pitch, it includes actual model/training/evaluation source, test infrastructure, quantitative experimental findings, failed hypotheses, experiment protocols, and a plan that explicitly says when **not** to spend more GPU credits.
+| Experiment | Observed result |
+| --- | --- |
+| JAX/Mahjax simulation, single T4 | 30,190 environment steps/s (simulation-only benchmark) |
+| From-scratch per-player GAE PPO | 371,784 parameters; 10,142 self-play hanchan; 1,454.4 s elapsed |
+| PPO vs shanten-based policy | Mean rank 2.2186 before training → **1.7510** after; 58.23% first place |
+| Phase 2 B+ | 812,389 actor parameters; 605.7 s of training (JIT and evaluation excluded) |
+| B+ vs shanten-based policy | **1.2031** mean rank; 85.94% first place; 1.56% fourth place |
+| B+ vs frozen Phase 2 B | **1.8633** mean rank |
+| B+ vs frozen per-player GAE PPO | 2.8750 mean rank; still weaker in this evaluation |
 
-## What is here?
+Lower mean rank is better. B+ was evaluated over 128 games per opponent (32 seed clusters with four-seat rotation); these are single-training-seed development results, not a sealed independent strength claim. The PPO and B+ figures come from different evaluation protocols, so they are not a controlled before/after comparison. See the [latest results and limitations](docs/MAHJAX_RESEARCH_20261202.md) and [machine-readable reports](colab_mahjax_v1/results/).
 
-| Track | What we built / studied | Main references |
-| --- | --- | --- |
-| Event-memory model | CNN baseline; 2.78M, 31.82M, and 202.14M parameter Transformer variants; public-event memory and hidden-information isolation | [Architecture](docs/ARCHITECTURE.md), `mahjong_ai.py`, `transformer_v1/`, `scaling_v2/` |
-| Teacher distillation | Learning from a Mortal V4 checkpoint, followed by a DAgger-like student-state data collection pass | [Results](docs/RESULTS.md), `training_v4/`, `training_v5/` |
-| Self-play | Fixed baselines vs online critics; then public-Mortal initialization with native Q and PPO-style rank-policy experiments | [Results](docs/RESULTS.md), [Failure analysis](docs/FAILURE_ANALYSIS.md), `experiments/` |
-| Experimental operations | Colab GPU jobs, resumable checkpoints, immutable artifacts, independent native replay, spending caps and verification | [Reproducibility](docs/REPRODUCIBILITY.md), [Operations](docs/OPERATIONS.md) |
-| LLM policy research | Jev and GPT-6 Luna legal-action decisions; specialists, 100-perspective council, and rule comprehension tests | [LLM experiments](docs/LLM_AGENTS.md), `jev_agent/` |
-| Playable application | Local four-player browser game against three Mortal V4 opponents, with replay and legality guards | [Demo](docs/BROWSER_GAME.md), `browser_game/` |
+## Research questions
 
-## Selected real results
+- Can round-level rank prediction improve credit assignment in long-horizon, stochastic self-play?
+- Can an asymmetric critic exploit training-only state while preserving public-information-only inference?
+- Which variance-reduction, symmetry augmentation and historical-opponent sampling methods improve playing strength per accelerator-hour?
+- Can a JAX-native, branch-heavy game simulator efficiently scale on GPUs and Cloud TPUs?
 
-- **S24:** 6 independent training runs, **3,072 training hanchan** in total and **1,792 development evaluation hanchan**. Two baseline methods, neither accepted. Average rank difference from initial: A = **−0.003906**, B = **+0.009115** (lower is better).
-- **FS3:** Extending one native Q training series from 128 to 512 training games led to a large **regression**, from an initial mean rank of **2.4375** to **3.609375** in its fixed evaluation. Longer training is not automatically better.
-- **FS5/FS6:** Freezing the model body, or reducing its learning rate, substantially reduced that regression in a shared 64-game development comparison, but **did not establish superiority over initial**.
-- **FS7C:** Three policy-learning roots evaluated on a shared development set produced a mean rank difference of **−0.005208** from initial, exploratory 95% interval **[−0.067708, +0.075521]**. No candidate was adopted.
-- **FS8:** A frozen auxiliary rank-expectation baseline reduced a first-epoch gradient-variance statistic to **0.698299** of the zero-baseline value. **Not a 30% playing-strength improvement.**
-- **FS9:** Next controlled study was **prepared, not executed**. A critical review identified cost-estimation and decision-design problems; execution was returned to revision, not authorized by the existing 100-CU budget.
+The current design uses per-player GAE, a global rank predictor (GRP), round-level potential rewards, separate privileged critics, legal-action masking and historical snapshot sampling. Counterfactual common-random-number (CRN) branching is also studied, but the current implementation performed worse than its simpler controls.
 
-All figures are transcribed from dated internal research reports, not independently rerun for this showcase. See [result definitions and limits](docs/RESULTS.md) and the machine-readable [experiment index](data/experiment_index.csv).
+## Equal-training-time pilot (Phase 2)
 
-## Source layout
+| Arm | Method | vs shanten | vs frozen PPO |
+| --- | --- | ---: | ---: |
+| A | Half-game PPO | 2.1406 | 3.4102 |
+| B | Single-round GRP + privileged critic | 1.6680 | 3.4258 |
+| C | B + truncated CRN policy improvement | 3.3633 | 3.8203 |
+| B+ | B + shanten features, 18-way augmentation, historical opponents and other refinements | 1.2031 | 2.8750 |
 
-```text
-mahjong_ai.py / bootstrap.py / verify.py   Initial CNN and legality checks
-transformer_v1/                         Event-memory Transformer prototype
-scaling_v2/                             2.78M/31.82M/202.14M model variants
-training_v4/ and training_v5/           Teacher imitation and student-state collection
-distributed_v3/                         Distributed protocol and verification logic
-experiments/fs7/ and experiments/fs9/   Selected later-study policy / analysis code
-jev_agent/                              Hosted-model action experiments and tests
-browser_game/                           Local multiplayer-table UI/backend and tests
-docs/                                   Consolidated research dossiers
-data/                                   Transcribed result index
-```
+All arms used approximately 600 s of measured training time, excluding compilation and evaluation. B+ bundles several changes; their individual causal effects are not isolated. Hardware parity for B+ is not established in the published reports. We report negative and inconclusive results alongside gains.
 
-This is a curated source snapshot: some scripts reference checkpoint files and upstream dependencies that are **not** included. In particular, full FS-series runners, private control artifacts, actual weights, complete raw game histories, provider tokens, cloud receipts, and vendor trees are intentionally omitted. A source file's presence is **not** a claim that its full experiment can be rerun using only this repository.
+## Code and evidence
+
+| Path | Purpose |
+| --- | --- |
+| [colab_mahjax_v1/](colab_mahjax_v1/) | JAX simulation features, PPO, Phase 1 diagnostic, Phase 2 A/B/C and B+ trainers, selected launchers |
+| [colab_mahjax_v1/results/](colab_mahjax_v1/results/) | Saved numerical reports from completed experiments |
+| [research_os/](research_os/) | Frozen experiment DAG, verdict rules, INVALID vs FAIL separation and mock tests |
+| [docs/MAHJAX_RESEARCH_20261202.md](docs/MAHJAX_RESEARCH_20261202.md) | Current findings, limitations and proposed TPU roadmap |
+| [docs/RESULTS.md](docs/RESULTS.md) | Earlier CNN/Transformer, distillation and Mortal fine-tuning studies (Nov 17 cutoff) |
+| [docs/README_20261119.md](docs/README_20261119.md) | Previous research overview and source map |
 
 ## Getting started
 
-A Python environment with PyTorch and RiichiEnv is needed for the included base experiments.
+The JAX track targets Python 3.11+, Mahjax 0.3.3, JAX and Optax. Install a JAX build appropriate for your accelerator; the recorded initial benchmark used JAX 0.11.1.
 
 ```sh
-python3 -m venv .venv
+python -m venv .venv
 . .venv/bin/activate
-pip install -r requirements.txt
-python verify.py
-python transformer_v1/verify.py
+pip install -r colab_mahjax_v1/requirements.txt
+python colab_mahjax_v1/mahjax_ppo_v1.py --help
+python research_os/test_os.py
 ```
 
-These are **targeted development checks**, not reproduction of the reported S24/FS results. Browser play additionally requires separately provisioned compatible Mortal assets and RiichiEnv; see [Browser game constraints](docs/BROWSER_GAME.md). Hosted LLM clients are explicitly opt-in and require your own credentials.
+See [JAX track notes](colab_mahjax_v1/README.md) for training commands and missing dependencies. These are source and report snapshots, not a complete bitwise reproduction package. The original private checkpoints and complete trajectories are not distributed. Do not run cloud launchers without your own authorization and budget.
 
-## Reading guide
+## Cloud TPU research plan
 
-1. [Japanese overview](docs/OVERVIEW_JA.md) or [architecture](docs/ARCHITECTURE.md)
-2. [Experimental results](docs/RESULTS.md) and [failure analysis](docs/FAILURE_ANALYSIS.md)
-3. [Experimental integrity](docs/REPRODUCIBILITY.md) and [operations](docs/OPERATIONS.md)
-4. [Current decision and roadmap](docs/ROADMAP.md)
-5. [Provenance, gaps, and redistribution constraints](docs/PROVENANCE.md)
-6. [Challenge for autonomous engineering agents](docs/AUTONOMOUS_ENGINEERING_CHALLENGE.md)
+A proposed six-month program would begin with compatibility and throughput benchmarking, move to matched-compute multi-seed ablations, scale only verified methods, and finish with unseen-seed evaluation and public technical reports. BF16 and TPU-specific XLA performance need to be tested rather than assumed. See the [research plan](docs/MAHJAX_RESEARCH_20261202.md).
 
-**Do not confuse a working training pipeline, a lower loss, an imitation accuracy gain, or a pretty mahjong UI with demonstrated competitive strength.** The entire point is to measure that difference.
+## Research integrity and publication
+
+The project uses frozen baselines, seed-clustered comparisons, separated development/holdout evaluations, and explicit acceptance gates. Prior Mortal-initialized research did not produce an accepted stronger model. For example, Oracle RL v4 finished a 1,024-game holdout with mean rank 2.5107 (baseline 2.5000). A failed hypothesis is a research result, not a reason to hide the experiment.
+
+This repository is a curated public research source showcase. Private credentials, cloud account identifiers, third-party weights, full traces and checkpoint binaries are excluded. No project-wide license grant is implied; third-party dependencies retain their own licenses. See [provenance](docs/PROVENANCE.md).

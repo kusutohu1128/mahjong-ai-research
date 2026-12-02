@@ -1,0 +1,227 @@
+{
+  "mahjong-colab-search-campaign-v1": {
+    "preflight_unit": {
+      "verdict": "PASS",
+      "reason_code": "unit_tests_passed",
+      "metrics": {
+        "unit_tests_passed": 1.0
+      }
+    },
+    "dev_search_linear_m025": {
+      "verdict": "INCONCLUSIVE",
+      "reason_code": "fallback",
+      "metrics": {
+        "blocks": 8.0,
+        "mean_rank": 2.375,
+        "rank_delta": -0.125,
+        "rank_ci95_lo": 2.1875,
+        "rank_ci95_hi": 2.5625,
+        "p_two_sided": 0.2664,
+        "mean_tenhou_pt": 2.8125,
+        "tenhou_pt_ci95_lo": -14.0625,
+        "tenhou_pt_ci95_hi": 19.6875,
+        "trigger_rate": 0.0837,
+        "change_rate": 0.2404,
+        "latency_p99_ms": 10253.6
+      }
+    },
+    "dev_search_tenhou_m015": {
+      "verdict": "FAIL",
+      "reason_code": "dev_tenhou_regressed",
+      "metrics": {
+        "blocks": 8.0,
+        "mean_rank": 2.59375,
+        "rank_delta": 0.09375,
+        "rank_ci95_lo": 2.4375,
+        "rank_ci95_hi": 2.75,
+        "p_two_sided": 0.37,
+        "mean_tenhou_pt": -9.84375,
+        "tenhou_pt_ci95_lo": -26.71875,
+        "tenhou_pt_ci95_hi": 7.03125,
+        "trigger_rate": 0.0557,
+        "change_rate": 0.3319,
+        "latency_p99_ms": 13075.38
+      }
+    },
+    "final_summary": {
+      "verdict": "PASS",
+      "reason_code": "summary_written",
+      "metrics": {
+        "parent_count": 3.0,
+        "pass_count": 1.0,
+        "fail_count": 1.0,
+        "inconclusive_count": 1.0
+      }
+    }
+  },
+  "mahjong-teacher-verify-v2b": {
+    "aggregate_teacher_verify": {
+      "verdict": "FAIL",
+      "reason_code": "teacher_not_superior",
+      "metrics": {
+        "blocks": 32.0,
+        "hanchans": 128.0,
+        "mean_rank": 2.578125,
+        "rank_delta": 0.078125,
+        "rank_ci95_lo": 2.3671875,
+        "rank_ci95_hi": 2.7890625,
+        "p_two_sided": 0.4852,
+        "mean_tenhou_pt": -9.84375,
+        "tenhou_pt_ci95_lo": -26.3671875,
+        "tenhou_pt_ci95_hi": 5.9765625,
+        "trigger_rate": 0.086,
+        "change_rate": 0.2737
+      }
+    },
+    "final_summary": {
+      "verdict": "PASS",
+      "reason_code": "summary_written",
+      "metrics": {
+        "parent_count": 9.0,
+        "pass_count": 8.0,
+        "fail_count": 1.0,
+        "inconclusive_count": 0.0
+      }
+    }
+  },
+  "mahjong-oracle-rl-v3c": {
+    "preflight_unit": {
+      "verdict": "PASS",
+      "reason_code": "unit_tests_passed",
+      "metrics": {
+        "unit_tests_passed": 1.0
+      }
+    },
+    "train_oracle_awr_v3c": {
+      "verdict": "PASS",
+      "reason_code": "dev_improved_proceed_holdout",
+      "metrics": {
+        "best_dev_mean_rank": 2.4688,
+        "final_dev_mean_rank": 2.4766,
+        "mean_oracle_oof_r2": 0.0542,
+        "final_kl_to_ref": 0.00222,
+        "final_agree_with_ref": 0.9956,
+        "best_round": 1.0
+      }
+    },
+    "sealed_holdout_1024h": {
+      "verdict": "FAIL",
+      "reason_code": "holdout_not_superior",
+      "metrics": {
+        "blocks": 256.0,
+        "hanchans": 1024.0,
+        "mean_rank": 2.5068359375,
+        "rank_delta": 0.0068359375,
+        "rank_ci95_lo": 2.4794921875,
+        "rank_ci95_hi": 2.533203125,
+        "p_two_sided": 0.6398,
+        "mean_tenhou_pt": -0.7470703125,
+        "tenhou_pt_ci95_lo": -2.8125,
+        "tenhou_pt_ci95_hi": 1.318359375,
+        "latency_p99_ms": 65.739
+      }
+    },
+    "final_summary": {
+      "verdict": "PASS",
+      "reason_code": "summary_written",
+      "metrics": {
+        "parent_count": 3.0,
+        "pass_count": 2.0,
+        "fail_count": 1.0,
+        "inconclusive_count": 0.0
+      }
+    }
+  },
+  "mahjong-oracle-rl-v4": {
+    "preflight_unit": {
+      "verdict": "PASS",
+      "reason_code": "unit_tests_passed",
+      "metrics": {
+        "unit_tests_passed": 1.0
+      }
+    },
+    "train_stage_01": {
+      "verdict": "PASS",
+      "reason_code": "stage_complete",
+      "metrics": {
+        "best_dev_mean_rank": 2.4844,
+        "best_dev_tenhou_pt": 2.81,
+        "final_dev_mean_rank": 2.4844,
+        "final_dev_tenhou_pt": 2.81,
+        "mean_oracle_oof_r2": 0.0483,
+        "final_kl_to_ref": 0.00238,
+        "final_agree_with_ref": 0.9947,
+        "best_round": 1.0
+      }
+    },
+    "train_stage_02": {
+      "verdict": "PASS",
+      "reason_code": "stage_complete",
+      "metrics": {
+        "best_dev_mean_rank": 2.5156,
+        "best_dev_tenhou_pt": -2.11,
+        "final_dev_mean_rank": 2.5156,
+        "final_dev_tenhou_pt": -2.11,
+        "mean_oracle_oof_r2": 0.0502,
+        "final_kl_to_ref": 0.0077,
+        "final_agree_with_ref": 0.9922,
+        "best_round": 1.0
+      }
+    },
+    "train_stage_03": {
+      "verdict": "PASS",
+      "reason_code": "stage_complete",
+      "metrics": {
+        "best_dev_mean_rank": 2.4766,
+        "best_dev_tenhou_pt": 1.76,
+        "final_dev_mean_rank": 2.4766,
+        "final_dev_tenhou_pt": 1.76,
+        "mean_oracle_oof_r2": 0.0453,
+        "final_kl_to_ref": 0.01211,
+        "final_agree_with_ref": 0.9906,
+        "best_round": 1.0
+      }
+    },
+    "train_stage_04": {
+      "verdict": "PASS",
+      "reason_code": "stage_complete",
+      "metrics": {
+        "best_dev_mean_rank": 2.4922,
+        "best_dev_tenhou_pt": -0.35,
+        "final_dev_mean_rank": 2.4922,
+        "final_dev_tenhou_pt": -0.35,
+        "mean_oracle_oof_r2": 0.0476,
+        "final_kl_to_ref": 0.0147,
+        "final_agree_with_ref": 0.9915,
+        "best_round": 1.0
+      }
+    },
+    "sealed_holdout_1024h": {
+      "verdict": "FAIL",
+      "reason_code": "holdout_not_superior",
+      "metrics": {
+        "blocks": 256.0,
+        "hanchans": 1024.0,
+        "mean_rank": 2.5107421875,
+        "rank_delta": 0.0107421875,
+        "rank_ci95_lo": 2.4736328125,
+        "rank_ci95_hi": 2.548828125,
+        "p_two_sided": 0.5926,
+        "mean_tenhou_pt": -1.0107421875,
+        "tenhou_pt_ci95_lo": -3.9990234375,
+        "tenhou_pt_ci95_hi": 1.845703125,
+        "latency_p99_ms": 70.874
+      }
+    },
+    "final_summary": {
+      "verdict": "PASS",
+      "reason_code": "summary_written",
+      "metrics": {
+        "parent_count": 6.0,
+        "pass_count": 5.0,
+        "fail_count": 1.0,
+        "inconclusive_count": 0.0
+      }
+    }
+  }
+}

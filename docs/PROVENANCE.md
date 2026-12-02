@@ -44,3 +44,7 @@ Source is published for technical review and evaluation. **No project-wide open-
 We do not claim a proven self-trained improvement over the frozen benchmark, a verified 1.5s p99 decision latency, complete independent reproduction from this repository alone, or that the browser game's public opponent is our own trained policy. We also do not claim a closed/finished FS9 study.
 
 The best entrypoints for reviewing any headline claim are [RESULTS](RESULTS.md), [FAILURE_ANALYSIS](FAILURE_ANALYSIS.md), and [REPRODUCIBILITY](REPRODUCIBILITY.md).
+
+## December 2 extension
+
+The new `colab_mahjax_v1/` source and selected numerical reports, `research_os/` source and mock tests, and the Dec 2 research summary come from the current private working tree. Local absolute launcher paths were made relative. Mahjax 0.3.3 is an external dependency (upstream Apache-2.0); no vendor tree is included. Original private weights, full logs, frozen real specs and cloud receipts remain excluded. The November documents above retain their original cutoff. Current results and TPU research plans are in [MAHJAX_RESEARCH_20261202.md](MAHJAX_RESEARCH_20261202.md).

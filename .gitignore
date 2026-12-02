@@ -34,3 +34,13 @@ node_modules/
 .DS_Store
 .cache/
 public-archive/
+
+# New research snapshot: generated artifacts stay local
+*.pkl
+*.pickle
+*.log
+research_os/state/
+colab_mahjax_v1/run_*/
+colab_mahjax_v1/phase2_ab_*/
+colab_mahjax_v1/phase2b_*/
+colab_mahjax_v1/phase1_results/
