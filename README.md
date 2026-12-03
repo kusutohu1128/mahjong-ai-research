@@ -4,7 +4,7 @@
 
 An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play from random initialization, variance reduction and reproducible evaluation.
 
-**Research update: 2026-12-03 (JST).** From-scratch JAX self-play now reaches mean rank 2.83 in a 100-game development comparison against three frozen Mortal V4 opponents. The larger 400-game evaluation of a continued checkpoint scored 2.93. We have **not** established superiority over Mortal. A TPU v5e-1 simulation benchmark was also completed; the current simulator is substantially faster on T4 for the tested workload.
+**Research update: 2026-12-03 (JST).** From-scratch JAX self-play now reaches mean rank 2.83 in a 100-game development comparison against three frozen Mortal V4 opponents. On matched 400-game evaluations, the 90-minute CRN continuation improved mean rank from 2.93 to 2.845; the paired interval still includes zero. We have **not** established superiority over Mortal. A TPU v5e-1 simulation benchmark was also completed; the current simulator is substantially faster on T4 for the tested workload.
 
 日本語: [最新の研究概要](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
 
@@ -18,10 +18,11 @@ An independent research project using four-player Japanese riichi mahjong as a t
 | B++ v5, 45 min (RTX 3080 Ti), 2.22M actor | 100 | 2.84 | [2.57, 3.10] | -27.90 |
 | B++ v5, same checkpoint + risk adjustment (alpha=60) | 100 | 2.83 | [2.60, 3.06] | -24.75 |
 | B++ v5, additional 3 h + risk adjustment | 400 | 2.93 | [2.8425, 3.0175] | -33.75 |
+| B++ v5, subsequent 90 min CRN + risk adjustment | 400 | 2.845 | [2.74, 2.9475] | -27.45 |
 
-One challenger versus three frozen Mortal V4 policies in the external libriichi simulator, with four-seat rotations per wall seed. Repeated development seeds and inference-parameter sweeps are **not** independent sealed holdouts. The 400-game run overlaps the 100-game seed set. Risk-adjusted and unadjusted policies are distinguished. Longer training did not establish improvement against Mortal.
+One challenger versus three frozen Mortal V4 policies in the external libriichi simulator, with four-seat rotations per wall seed. Repeated development seeds and inference-parameter sweeps are **not** independent sealed holdouts. The 400-game run overlaps the 100-game seed set. Risk-adjusted and unadjusted policies are distinguished. The 90-minute CRN continuation improved the point estimate relative to the preceding checkpoint, but remains weaker than the 2.5 reference. On the same 100 seed clusters, the paired mean-rank change was -0.085 (exploratory 95% percentile bootstrap CI [-0.2125, 0.045]), and the points/game change was +6.30 (CI [-4.1625, 16.7625]); neither excludes zero. These results cannot isolate the effect of CRN from continued training.
 
-The latest 90-minute CRN continuation of v5 recorded **584,916 round episodes** and mean rank **1.8047** against the frozen early PPO policy (128 games). Its external evaluation was not yet available at the publication cutoff. Do not interpret round counts as complete half-games.
+The latest 90-minute CRN continuation of v5 recorded **584,916 round episodes** and mean rank **1.8047** against the frozen early PPO policy (128 games). Its completed external evaluation recorded mean rank 2.845, 14.75% first place, 38.25% fourth place, 13.50% deal-in rate and 4.163 ms per-decision p99. Fallback and hand/target tracker mismatches were zero; maximum batch latency was 2785.608 ms (the end-to-end 1.5 s target is not established). Do not interpret round counts as complete half-games.
 
 ## TPU versus GPU: measured hardware limitation
 
@@ -56,7 +57,7 @@ Lower mean rank is better. B+ was evaluated over 128 games per opponent (32 seed
 - Which variance-reduction, symmetry augmentation and historical-opponent sampling methods improve playing strength per accelerator-hour?
 - Can a JAX-native, branch-heavy game simulator efficiently scale on GPUs and Cloud TPUs?
 
-The current design uses per-player GAE, a global rank predictor (GRP), round-level potential rewards, separate privileged critics, legal-action masking and historical snapshot sampling. Counterfactual common-random-number (CRN) branching is also studied, but the current implementation performed worse than its simpler controls.
+The current design uses per-player GAE, a global rank predictor (GRP), round-level potential rewards, separate privileged critics, legal-action masking and historical snapshot sampling. Early CRN branching performed worse than simpler controls; the later targeted CRN continuation shows a favorable external point estimate, without a conclusive paired improvement or a controlled CRN ablation.
 
 ## Equal-training-time pilot (Phase 2)
 

@@ -19,8 +19,11 @@ libriichiで候補1席、Mortal V4 3席、牌山seedごとに4席回転。平均
 | B++ v5 2.22M 45分 3080 Ti | 100 | 2.84 | [2.57,3.10] | -27.90 |
 | B++ v5 + risk alpha=60 | 100 | 2.83 | [2.60,3.06] | -24.75 |
 | B++ v5 追加3時間 + risk alpha=60 | 400 | 2.93 | [2.8425,3.0175] | -33.75 |
+| B++ v5 CRN追加90分 + risk alpha=60 | 400 | 2.845 | [2.74,2.9475] | -27.45 |
 
 同じ評価seedを再利用した開発比較であり、独立holdoutではない。400半荘の評価も100半荘とseedが重複する。risk調整やモデル選択を行った結果を採択根拠にしない。v5追加3時間の400半荘では順位点95%区間[-40.95,-26.55]、fallback 0、和了率15.82%、放銃率14.98%、推論bridgeのper-decision p99 4.089msを記録。初回JITを含むbatch最大時間は2568.571msであり、全ターンの1.5秒保証とは異なる。
+
+CRN版は1位率14.75%、4位率38.25%、和了率16.14%、放銃率13.50%、副露率19.07%。fallbackと手牌・対象トラッカー不一致は0、per-decision p99は4.163ms、batch最大時間は2785.608ms。
 
 ## 自己対戦の継続実験
 
@@ -30,7 +33,7 @@ libriichiで候補1席、Mortal V4 3席、牌山seedごとに4席回転。平均
 | v5 追加学習 | RTX 3080 Ti | 10800.6秒 | 1,294,014 | 1.7578 |
 | v5 CRN追加学習 | RTX 3080 Ti | 5402.3秒 | 584,916 | 1.8047 |
 
-時間はJITと評価を除く。局episodeは半荘ではない。継続学習では独立した学習seedではなく、前段階のチェックポイントを利用する。CRN追加版の対ルールAIは平均順位1.0312、1位率97.66%、4位率0%（128半荘）。対初期PPOでは1.8047で、前段階の1.7578より改善していない。外部評価は公開時点で結果未取得。最新モデルを最強と断定しない。
+時間はJITと評価を除く。局episodeは半荘ではない。継続学習では独立した学習seedではなく、前段階のチェックポイントを利用する。CRN追加版の対ルールAIは平均順位1.0312、1位率97.66%、4位率0%（128半荘）。対初期PPOでは1.8047で、前段階の1.7578より改善していない。外部評価は23:39に完了。同一100牌山、4席回転の400半荘、平均順位2.845、順位点-27.45。前段階との対応付き平均順位差は-0.085（95%区間[-0.2125,0.045]）、順位点差+6.30（[-4.1625,16.7625]）。100クラスターを単位とする10,000回のpercentile bootstrap（乱数seed 20261203）による探索的比較。いずれも0を含み、改善確定とはいえない。CRNの効果と追加学習の効果は分離できない。最新モデルを最強と断定しない。
 
 ## Cloud TPUの実測
 
@@ -54,4 +57,4 @@ libriichiで候補1席、Mortal V4 3席、牌山seedごとに4席回転。平均
 
 ## English summary
 
-The December 3 experiments extend the JAX-only from-scratch policy line to approximately 2.22M actor parameters and an external libriichi evaluation against frozen Mortal V4. The 100-game v5 result (2.83 with risk adjustment) and the 400-game continuation result (2.93) remain below the equal-strength reference of 2.5. Reused development seeds and policy sweeps are not sealed holdout evidence. The initial TPU v5e-1 benchmark was slower than T4 for this branch-heavy simulation workload; future TPU work is proposed around profiling and separating dense learner updates from environment stepping. See [sanitized recorded evidence](../colab_mahjax_v1/results/20261203/).
+The December 3 experiments extend the JAX-only from-scratch policy line to approximately 2.22M actor parameters and an external libriichi evaluation against frozen Mortal V4. The 100-game v5 result (2.83 with risk adjustment) and the matched 400-game continuation results (2.93 before, 2.845 after CRN) remain weaker than the equal-strength reference of 2.5. The paired rank change is -0.085 (95% exploratory bootstrap interval [-0.2125, 0.045]); the improvement is not established. Reused development seeds and policy sweeps are not sealed holdout evidence. The initial TPU v5e-1 benchmark was slower than T4 for this branch-heavy simulation workload; future TPU work is proposed around profiling and separating dense learner updates from environment stepping. See [sanitized recorded evidence](../colab_mahjax_v1/results/20261203/).
