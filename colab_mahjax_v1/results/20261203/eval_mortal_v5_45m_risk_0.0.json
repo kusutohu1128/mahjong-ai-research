@@ -1,0 +1,229 @@
+{
+  "args": {
+    "actor_params": "<WORKSPACE>/colab_mahjax_v1/phase3_bplusplus_v5_local_2700s/actor_params_Bplusplus_v2.pkl",
+    "mortal_ckpt": "",
+    "blocks": 25,
+    "chunk_blocks": 5,
+    "seed_start": 1000000,
+    "seed_key": 2026120301,
+    "out_json": "<WORKSPACE>/colab_mahjax_v1/eval_mortal_v5_45m_risk_0.0.json",
+    "mortal_device": "cuda",
+    "mortal_agari_guard": false,
+    "self_test": false,
+    "parity_games": 2,
+    "parity_max_steps": 3000,
+    "parity_seed": 777,
+    "skip_arena": false,
+    "keep_logs": "<LOCAL_LOG_DIR>/mj_logs_v5_risk_0.0",
+    "aux_def_critic_params": "",
+    "risk_alpha": 0.0,
+    "risk_alpha_sh1": -1.0,
+    "risk_alpha_tenpai": 0.0,
+    "risk_threat_thresh": 0.25
+  },
+  "actor": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/phase3_bplusplus_v5_local_2700s/actor_params_Bplusplus_v2.pkl",
+    "sha256": "7410c0bf3f08f46d5bce8cc8bbc42c4284320d66a2ad12e0d259d9eaf7eca9b5",
+    "obs_version": "v5",
+    "obs_dims": [
+      42,
+      60
+    ],
+    "river_attn": true,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "n_params": 2219427
+  },
+  "protocol": "1v3 Duplicate (libriichi OneVsThree): each block seed played 4x, challenger rotated over seats 0..3",
+  "tenhou_pt_table": [
+    90.0,
+    45.0,
+    0.0,
+    -135.0
+  ],
+  "env": {
+    "python": "3.11.15",
+    "jax": "0.10.2",
+    "cpus": 24
+  },
+  "mortal": {
+    "version": 4,
+    "conv_channels": 192,
+    "num_blocks": 40,
+    "torch": "2.14.1+cu130",
+    "device": "cuda",
+    "threads": 12,
+    "agari_guard": false,
+    "greedy": true,
+    "path": "<WORKSPACE>/checkpoints/teacher-mortal-582500/mortal_582500.pth",
+    "sha256": "738e0d6e3c0ce9671629554ad39abd147d2ffbac676e80b194c83f2acc0fea20"
+  },
+  "stats": {
+    "blocks": 25,
+    "hanchans": 100,
+    "mean_rank": 2.84,
+    "rank_delta_vs_2.5": 0.33999999999999986,
+    "rank_ci95_bootstrap": [
+      2.57,
+      3.1
+    ],
+    "p_two_sided_bootstrap": 0.0138,
+    "mean_tenhou_pt": -27.9,
+    "tenhou_pt_ci95_bootstrap": [
+      -48.15,
+      -7.2
+    ],
+    "rank_ci95_t": [
+      2.55757752049257,
+      3.1224224795074296
+    ],
+    "tenhou_pt_ci95_t": [
+      -49.76850029395332,
+      -6.031499706046677
+    ]
+  },
+  "rank_distribution_1234": [
+    19,
+    17,
+    25,
+    39
+  ],
+  "rank_rate_1234": [
+    0.19,
+    0.17,
+    0.25,
+    0.39
+  ],
+  "mean_rank_by_start_seat": {
+    "0": 2.8,
+    "1": 2.64,
+    "2": 3.0,
+    "3": 2.92
+  },
+  "block_ranks": [
+    2.5,
+    3.25,
+    3.75,
+    2.75,
+    3.5,
+    2.5,
+    3.0,
+    2.5,
+    3.25,
+    2.25,
+    1.25,
+    2.5,
+    3.5,
+    3.5,
+    2.75,
+    3.0,
+    1.5,
+    4.0,
+    2.25,
+    3.75,
+    2.25,
+    3.0,
+    2.5,
+    2.5,
+    3.5
+  ],
+  "block_pts": [
+    22.5,
+    -33.75,
+    -101.25,
+    -33.75,
+    -67.5,
+    0.0,
+    -45.0,
+    -22.5,
+    -56.25,
+    11.25,
+    78.75,
+    0.0,
+    -67.5,
+    -90.0,
+    -33.75,
+    -45.0,
+    67.5,
+    -135.0,
+    11.25,
+    -101.25,
+    33.75,
+    -45.0,
+    0.0,
+    22.5,
+    -67.5
+  ],
+  "telemetry": {
+    "mahjax_per_kyoku": {
+      "kyoku": 1029,
+      "win_rate": 0.1788,
+      "tsumo_rate": 0.0758,
+      "deal_in_rate": 0.1827,
+      "riichi_rate": 0.3265,
+      "call_rate": 0.1506,
+      "ryukyoku_rate": 0.1487,
+      "avg_win_points": 7497.3,
+      "avg_deal_in_points": -5570.2
+    },
+    "mortal_ref_per_kyoku": {
+      "kyoku": 3087,
+      "win_rate": 0.2268,
+      "tsumo_rate": 0.0797,
+      "deal_in_rate": 0.1179,
+      "riichi_rate": 0.197,
+      "call_rate": 0.288,
+      "ryukyoku_rate": 0.1487,
+      "avg_win_points": 7059.6,
+      "avg_deal_in_points": -5570.6
+    }
+  },
+  "bridge": {
+    "decisions": 15406,
+    "model_decisions": 13978,
+    "forced_decisions": 1428,
+    "ron_then_call_stage2_queries": 0,
+    "fallback_count": 0,
+    "own_hand_tracker_mismatch": 0,
+    "target_tracker_mismatch": 0,
+    "pruned_by_libriichi": {},
+    "chosen_kind": {
+      "dahai": 11971,
+      "none": 2604,
+      "pon": 208,
+      "reach": 336,
+      "ron": 106,
+      "chi": 88,
+      "tsumo": 78,
+      "ryukyoku": 7,
+      "daiminkan": 8
+    },
+    "latency_ms": {
+      "per_decision_p50": 2.163,
+      "per_decision_p99": 4.087,
+      "react_batch_call_p50": 8.081,
+      "react_batch_call_p99": 16.635,
+      "react_batch_call_max": 2412.42,
+      "mean_batch_size": 3.82,
+      "calls": 4033
+    },
+    "jit_buckets_compiled": [
+      1,
+      2,
+      4,
+      8,
+      16
+    ],
+    "jit_compile_sec": 12.05
+  },
+  "arena_sec": 174.3,
+  "elapsed_sec": 179.7
+}

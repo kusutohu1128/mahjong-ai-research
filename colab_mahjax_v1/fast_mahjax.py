@@ -5,7 +5,8 @@ nothing computes the 34x34 ``discard_can_win``, the ``discard_shanten`` table or
 shanten at all, so the cost per state is a handful of gathers and one-hot matmuls.
 (v2 additions in section 6 -- ``fast_observe_v2`` / ``fast_discard_shanten`` -- DO compute an
 exact suit-decomposed own-hand shanten from a cache passed in as an argument, plus the exact
-18x suit/dragon symmetry helpers. The v1 functions above are unchanged.)
+18x suit/dragon symmetry helpers. The v1 functions above are unchanged. Section 7 adds v3 defense / ukeire
+tile channels, section 8 river tokens, section 9 ``fast_observe_v4`` = v3 + 8 18x-invariant open-yaku glob dims.)
 
 Tile ordering (mahjax/common/tile.py, mahjong_4p/constants.py::DORA_ARRAY):
     0..8 = 1m..9m, 9..17 = 1p..9p, 18..26 = 1s..9s, 27..30 = E S W N, 31..33 = haku hatsu chun
@@ -574,3 +575,584 @@ def apply_sym18_priv(priv_feat, sym_idx):
     """Same relabeling for the privileged vector (PRIV_DIM,): tile axes of opp_hand / opp_can_win /
     deck permuted, opp_fan invariant."""
     return jnp.take(priv_feat, jnp.asarray(SYM18_PRIV_INV)[sym_idx], axis=-1)
+
+
+# ======================================================================================
+# 7. v3 additions: public defense features + exact suit-decomposed ukeire
+#    (everything above is unchanged; v1 / v2 callers keep their 18/43 and 20/44 layouts)
+# ======================================================================================
+# tile_feat v3 = v2 channels 0..19 + the 22 below. Rows "rel 1,2,3" = right / across / left of
+# current_player. Every channel is a function of tile IDENTITY (and, for suji / kabe, of the
+# 1..9 order inside a suit) only, so it commutes exactly with the 18x group (suit perms x
+# dragon rotations -- neither reverses the 1..9 order). Sources: own hand, legal mask, own
+# masked last_draw, action_history (public; PASS / pending RON never recorded) and tiles_seen.
+TC_GENBUTSU = 20  # 20..22 : 1 if opp s discarded t this round (incl. discards later called away)
+TC_PASSED_AFTER_RIICHI = 23  # 23..25 : 1 if ANYONE discarded t at/after opp s's RIICHI step (0 if no riichi)
+TC_RIICHI_TILE = 26  # 26..28 : one-hot of opp s's riichi declaration tile (first own discard after RIICHI)
+TC_FIRST_DISCARD = 29  # 29..31 : ordinal (1-based, among s's discards) of s's FIRST discard of t / 24
+TC_LAST_DISCARD = 32  # 32..34 : ordinal of s's LAST discard of t / 24 (0 = never discarded by s)
+TC_SUJI_SAFE = 35  # 35..37 : suji of (genbutsu | passed_after_riichi)[s]; honors 0
+TC_NO_CHANCE = 38  # 1 if 4-seen neighbours make every RYANMEN wait on t impossible (suited only)
+TC_ONE_CHANCE = 39  # same with >= 3 seen (superset of no_chance)
+TC_UKEIRE = 40  # legal discard t: # unseen tiles u that lower shanten(hand - t) / 32 (else 0)
+TC_MAX_UKEIRE_MIN_SHANTEN = 41  # 1 if t is a min-shanten legal discard with the max ukeire among those
+FAST_TILE_CHANNELS_V3 = 42
+FAST_GLOB_DIM_V3 = FAST_GLOB_DIM_V2  # 44: glob layout identical to v2
+UKEIRE_NORM = 32.0
+DISCARD_ORDINAL_NORM = 24.0  # == MAX_DISCARDS_PER_PLAYER
+# NOTE: v3 tile channels are NOT all multiples of 1/4 (ordinals / 24, ukeire / 32), so the
+# int8 "round(tf * 4)" trajectory storage used for v1/v2 is lossy for v3 -> store fp16 instead.
+
+_SUJI_OFFSETS = np.arange(9)
+_DP_BIG = 1 << 20  # "impossible" cost in the min-plus tables (3 * _DP_BIG still fits int32)
+
+
+def _dp_tables(rows: jnp.ndarray) -> jnp.ndarray:
+    """(..., 9) cache rows -> (..., 5, 2) int32 table [k sets, f pair-flag] (same cumsums as Shanten.normal)."""
+    z = jnp.zeros(rows.shape[:-1] + (1,), jnp.int32)
+    wo = jnp.concatenate([z, jnp.cumsum(rows[..., :4], axis=-1)], axis=-1)
+    wi = rows[..., 4:5] + jnp.concatenate([z, jnp.cumsum(rows[..., 5:], axis=-1)], axis=-1)
+    return jnp.stack([wo, wi], axis=-1)
+
+
+def _min_plus_conv(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
+    """Z[k, f] = min_{k1 + k2 = k, f1 + f2 = f} X[k1, f1] + Y[k2, f2]  (k <= 4, f in {0, 1}; at most one pair)."""
+    big = jnp.full(y.shape[:-2] + (5,), _DP_BIG, jnp.int32)
+    z0, z1 = big, big
+    for k1 in range(5):
+        pad = jnp.full(y.shape[:-2] + (k1, 2), _DP_BIG, jnp.int32)
+        ys = jnp.concatenate([pad, y[..., : 5 - k1, :]], axis=-2)  # ys[k] = Y[k - k1]
+        x0, x1 = x[..., k1, 0][..., None], x[..., k1, 1][..., None]
+        z0 = jnp.minimum(z0, x0 + ys[..., 0])
+        z1 = jnp.minimum(z1, jnp.minimum(x0 + ys[..., 1], x1 + ys[..., 0]))
+    return jnp.minimum(jnp.stack([z0, z1], axis=-1), _DP_BIG)
+
+
+def _conv_chain(tabs):
+    out = tabs[0]
+    for t in tabs[1:]:
+        out = _min_plus_conv(out, t)
+    return out
+
+
+def _close_pair(u: jnp.ndarray, rest: jnp.ndarray, n_set: jnp.ndarray) -> jnp.ndarray:
+    """min_{k, f} U[k, f] + REST[n_set - k, 1 - f]  ==  _normal_from_rows over the combined blocks."""
+    k = jnp.arange(5)
+    idx = n_set - k
+    ok = idx >= 0
+    r = jnp.take(rest, jnp.clip(idx, 0, 4), axis=-2)  # r[..., k, :] = REST[n_set - k]
+    v = jnp.minimum(u[..., 0] + r[..., 1], u[..., 1] + r[..., 0])
+    return jnp.min(jnp.where(ok, v, 3 * _DP_BIG), axis=-1)
+
+
+def history_defense_features(state) -> jnp.ndarray:
+    """(34, 15) float32 = [genbutsu(3) | passed_after_riichi(3) | riichi_tile(3) | first(3) | last(3)].
+
+    Reads only ``round_state.action_history`` (public) and ``current_player``.
+    """
+    rs = state.round_state
+    c_p = state.current_player.astype(jnp.int32)
+    ah = rs.action_history.astype(jnp.int32)  # (3, L) [player, action/tile, tsumogiri]
+    L = ah.shape[1]
+    valid = ah[0] >= 0
+    is_disc = valid & (ah[2] >= 0)
+    is_riichi = valid & (ah[2] < 0) & (ah[1] == Action.RIICHI)
+    rel = jnp.where(valid, (ah[0] - c_p) % NUM_PLAYERS, -1)
+    who = rel[None, :] == jnp.arange(1, NUM_PLAYERS, dtype=jnp.int32)[:, None]  # (3, L)
+    tile = jnp.where(is_disc, _fold_red(ah[1]), -1)  # (L,)
+    tile_oh = _onehot34(tile)  # (L, 34)
+    pos = jnp.arange(L, dtype=jnp.int32)
+
+    disc_by = who & is_disc[None]  # (3, L)
+    genbutsu = (disc_by.astype(jnp.float32) @ tile_oh) > 0  # (3, 34)
+
+    riichi_by = who & is_riichi[None]
+    has_riichi = riichi_by.any(1)
+    r_pos = jnp.where(has_riichi, jnp.argmax(riichi_by, axis=1), L)  # (3,) first RIICHI step
+    after = (pos[None, :] >= r_pos[:, None]) & is_disc[None]  # (3, L)
+    passed = (after.astype(jnp.float32) @ tile_oh) > 0  # (3, 34), all-zero if no riichi
+
+    rt_cand = disc_by & (pos[None, :] > r_pos[:, None])
+    rt_pos = jnp.argmax(rt_cand, axis=1)
+    rt_tile = jnp.where(has_riichi & rt_cand.any(1), tile[rt_pos], -1)
+    riichi_tile = _onehot34(rt_tile)  # (3, 34)
+
+    ordinal = jnp.cumsum(disc_by.astype(jnp.int32), axis=1) * disc_by  # (3, L) 1-based, 0 elsewhere
+    per_tile = ordinal[:, :, None] * (tile_oh[None] > 0)  # (3, L, 34) int32
+    last = per_tile.max(axis=1)
+    first = jnp.where(per_tile > 0, per_tile, _INT_BIG).min(axis=1)
+    first = jnp.where(first == _INT_BIG, 0, first)
+
+    f = lambda x: jnp.asarray(x, jnp.float32).T  # noqa: E731  (3, 34) -> (34, 3)
+    return jnp.concatenate(
+        [f(genbutsu), f(passed), f(riichi_tile), f(first) / DISCARD_ORDINAL_NORM, f(last) / DISCARD_ORDINAL_NORM],
+        axis=1,
+    )
+
+
+def suji_safe_from(safe: jnp.ndarray) -> jnp.ndarray:
+    """safe (..., 34) bool -> (..., 34) bool suji safety (n = 0-based number in suit):
+    n<=2: safe[n+3];  3<=n<=5: safe[n-3] & safe[n+3];  n>=6: safe[n-3];  honors False."""
+    s = safe[..., :27].reshape(safe.shape[:-1] + (3, 9))
+    ones = jnp.ones(s.shape[:-1] + (3,), bool)
+    hi = jnp.concatenate([s[..., 3:], ones], axis=-1)  # safe[n+3] (True past 9)
+    lo = jnp.concatenate([ones, s[..., :6]], axis=-1)  # safe[n-3] (True before 1)
+    suji = (hi & lo).reshape(safe.shape[:-1] + (27,))
+    return jnp.concatenate([suji, jnp.zeros(safe.shape[:-1] + (7,), bool)], axis=-1)
+
+
+def kabe_features(tiles_seen: jnp.ndarray, threshold) -> jnp.ndarray:
+    """(34,) seen counts -> (34,) bool: every ryanmen wait on t blocked by a neighbour with >= threshold seen.
+
+    Ryanmen shapes waiting on n: {n+1, n+2} (only if n <= 5, else it is penchan / impossible) and
+    {n-2, n-1} (only if n >= 3). A shape is blocked if either of its two tiles is seen >= threshold.
+    """
+    q = tiles_seen[:27].reshape(3, 9) >= threshold
+    p = jnp.pad(q, ((0, 0), (2, 2)), constant_values=False)  # p[:, n + 2] == q[:, n]
+    n = jnp.asarray(_SUJI_OFFSETS)[None, :]
+    blocked_hi = (n > 5) | p[:, 3:12] | p[:, 4:13]
+    blocked_lo = (n < 3) | p[:, 1:10] | p[:, 0:9]
+    k = (blocked_hi & blocked_lo).reshape(27)
+    return jnp.concatenate([k, jnp.zeros((7,), bool)])
+
+
+def shanten_discard_ukeire(hand34: jnp.ndarray, tiles_seen: jnp.ndarray, shanten_cache: jnp.ndarray):
+    """Exact suit-decomposed shanten / discard-shanten / ukeire.
+
+    Returns ``(cur (), after (34,), ukeire (34,))``: ``cur``/``after`` identical to
+    :func:`shanten_and_discard_shanten`; ``ukeire[t]`` = sum over u with
+    ``Shanten.number(hand - t + u) < Shanten.number(hand - t)`` of ``max(0, 4 - tiles_seen[u])``
+    (meaningful for held t only). Draw u only changes u's block code by ``+5**(8-r)``; pairs whose
+    post-discard count of u is already 4 are masked (no base-5 carry). Cost: 4 + 34 + 34*34 row
+    gathers into the per-suit cache (no 136-tile recompute). The normal-hand min over the 70 meld
+    allocations is factorised as a min-plus convolution over blocks: the 1-2 blocks that do NOT change
+    with u are pre-convolved per (t, suit(u)), so each (t, u) pair costs one 10-term min instead of
+    70 x 4 gathers. Seven-pairs / thirteen-orphans are updated incrementally from hand - t.
+    """
+    cache = shanten_cache.reshape(-1)
+    h = jnp.asarray(hand34).astype(jnp.int32)
+    n = jnp.sum(h)
+    suit = jnp.asarray(_TILE_SUIT)
+    weight = jnp.asarray(_TILE_WEIGHT)
+    suit_oh = jnp.asarray(_TILE_SUIT_ONEHOT)  # (34, 4)
+    eye = jnp.eye(NUM_TILE_TYPES, dtype=jnp.int32)
+
+    codes = _block_codes(h)
+    base_rows = _cache_rows(cache, codes)  # (4, 9)
+    cur_normal = _normal_from_rows(base_rows, jnp.minimum(n // 3, 4))
+    cur = jnp.minimum(jnp.minimum(cur_normal, _seven_pairs_raw(h)), _thirteen_orphan_raw(h)) - 1
+
+    held = h > 0
+    cand_codes = codes[suit] - jnp.where(held, weight, 0)  # (34,)
+    cand_rows = _cache_rows(cache, cand_codes)  # (34, 9)
+    rows_t = jnp.where(suit_oh[:, :, None], cand_rows[:, None, :], base_rows[None])  # (34, 4, 9)
+    normal_after = jax.vmap(_normal_from_rows, in_axes=(0, None))(rows_t, jnp.minimum((n - 1) // 3, 4))
+    hand_t = jnp.maximum(h[None, :] - eye, 0)  # (34 t, 34)
+    after = jnp.minimum(jnp.minimum(normal_after, _seven_pairs_raw(hand_t)), _thirteen_orphan_raw(hand_t)) - 1
+
+    # ---- draws: pair (t, u) -> hand - t + u ----
+    can_add = held[:, None] & (hand_t < 4)  # (34 t, 34 u); count==4 -> masked (no carry)
+    same_suit = suit[:, None] == suit[None, :]
+    # block code of u's suit after discarding t (t's weight removed only if t is in that suit) + u
+    blk_code_tu = codes[suit][None, :] - jnp.where(held[:, None] & same_suit, weight[:, None], 0)
+    code_u = jnp.where(can_add, blk_code_tu + weight[None, :], codes[suit][None, :])  # masked -> safe code
+    rows_u = _cache_rows(cache, code_u)  # (34, 34, 9) u's block after (-t, +u)
+    n_set = jnp.minimum(n // 3, 4)
+    tab_base = _dp_tables(base_rows)  # (4, 5, 2)
+    comp1 = jnp.stack([_conv_chain([tab_base[o] for o in range(4) if o != b]) for b in range(4)])  # (4, 5, 2)
+    comp2 = jnp.stack([
+        jnp.stack([
+            _conv_chain([tab_base[o] for o in range(4) if o not in (b1, b2)]) if b1 != b2 else comp1[b1]
+            for b2 in range(4)])
+        for b1 in range(4)])  # (4, 4, 5, 2) blocks other than {b1, b2}
+    tab_t = _dp_tables(cand_rows)  # (34, 5, 2) t's own block after discarding t
+    # rest[t, bu]: every block except u's block, after discarding t
+    rest = jnp.where(
+        (suit[:, None] == jnp.arange(4)[None, :])[:, :, None, None],
+        comp1[suit][:, None],
+        _min_plus_conv(jnp.broadcast_to(tab_t[:, None], (NUM_TILE_TYPES, 4, 5, 2)), comp2[suit]),
+    )  # (34, 4, 5, 2)
+    normal_tu = _close_pair(_dp_tables(rows_u), rest[:, suit], n_set)  # (34, 34)
+    # seven pairs / thirteen orphans of hand - t + u, incrementally from hand - t
+    c_u = hand_t  # (34 t, 34 u) count of u in hand - t
+    sp_pair = jnp.sum(hand_t >= 2, axis=-1)[:, None] + (c_u == 1)
+    sp_kind = jnp.sum(hand_t > 0, axis=-1)[:, None] + (c_u == 0)
+    seven_tu = 7 - sp_pair + jnp.maximum(7 - sp_kind, 0)
+    is_to = jnp.zeros((NUM_TILE_TYPES,), bool).at[jnp.asarray(_THIRTEEN_ORPHAN_IDX)].set(True)[None, :]
+    h_to = hand_t[:, jnp.asarray(_THIRTEEN_ORPHAN_IDX)]
+    to_pair = jnp.sum(h_to >= 2, axis=-1)[:, None] + (is_to & (c_u == 1))
+    to_kind = jnp.sum(h_to > 0, axis=-1)[:, None] + (is_to & (c_u == 0))
+    orphan_tu = 14 - to_kind - (to_pair > 0)
+    sh_tu = jnp.minimum(jnp.minimum(normal_tu, seven_tu), orphan_tu) - 1
+    improves = can_add & (sh_tu < after[:, None])
+    rem = jnp.maximum(0.0, 4.0 - jnp.asarray(tiles_seen, jnp.float32))
+    ukeire = (improves.astype(jnp.float32) * rem[None, :]).sum(1)
+    return cur.astype(jnp.int32), after.astype(jnp.int32), ukeire
+
+
+def fast_observe_v3(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v2`` + public defense + ukeire features. Still public / leak-free.
+
+    Returns ``(tile_feat (34, FAST_TILE_CHANNELS_V3), glob_feat (FAST_GLOB_DIM_V3,))`` float32;
+    ``tile_feat[:, :20]`` / ``glob_feat`` are bit-identical to ``fast_observe_v2``. Shanten is
+    computed ONCE (shared by the v2 channels and ukeire).
+    """
+    tile_feat, glob_feat = fast_observe(state)
+    c_p = state.current_player.astype(jnp.int32)
+    hand = state.players.hand[c_p].astype(jnp.int32)
+    is_dn, legal34 = own_legal_discard_types(state)
+    tiles_seen = jnp.round(tile_feat[:, TC_SEEN] * 4.0)
+
+    cur, after, ukeire = shanten_discard_ukeire(hand, tiles_seen, shanten_cache)
+    legal = (hand > 0) & is_dn & legal34
+    best = jnp.min(jnp.where(legal, after, _INT_BIG))
+    delta = jnp.where(legal, cur - after, 0).astype(jnp.float32)  # == fast_discard_shanten
+    is_min = legal & (after == best)
+    uk_best = jnp.max(jnp.where(is_min, ukeire, -1.0))
+    is_max_uk = is_min & (ukeire == uk_best)
+
+    hist = history_defense_features(state)  # (34, 15)
+    safe = (hist[:, 0:3] > 0) | (hist[:, 3:6] > 0)  # (34, 3)
+    suji = suji_safe_from(safe.T).T  # (34, 3)
+    no_chance = kabe_features(tiles_seen, 4)
+    one_chance = kabe_features(tiles_seen, 3)
+
+    f = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
+    tile_feat = jnp.concatenate(
+        [
+            tile_feat,
+            delta[:, None],
+            f(is_min)[:, None],
+            hist,
+            f(suji),
+            f(no_chance)[:, None],
+            f(one_chance)[:, None],
+            jnp.where(legal, ukeire / UKEIRE_NORM, 0.0)[:, None],
+            f(is_max_uk)[:, None],
+        ],
+        axis=1,
+    ).astype(jnp.float32)
+    glob_feat = jnp.concatenate([glob_feat, (cur.astype(jnp.float32) / SHANTEN_NORM)[None]]).astype(jnp.float32)
+    return tile_feat, glob_feat
+
+
+# ======================================================================================
+# 8. river-token additions (Arm B++ v2 cross-attention): public event tokens + S3xC3 relation table
+#    (everything above is unchanged; v1 / v2 / v3 callers keep their layouts)
+# ======================================================================================
+# A token is one PUBLIC event of this round taken from ``round_state.action_history`` (3, 200):
+#   discard     : tile 0..36 (red-aware) with tsumogiri flag 0/1      -> tile = folded discard tile
+#   riichi_decl : RIICHI (72)                                          -> tile = -1 (non-tile event)
+#   call        : PON / PON_RED / OPEN_KAN / CHI_* (75..83)           -> tile = the called discard (latest discard before it)
+#                 closed / added kan (37..70)                          -> tile = action - 37
+# PASS / RON are never recorded mid-round by Mahjax (and RON / TSUMO / KYUUSHU / DUMMY are not tokens anyway).
+# Only the LAST ``RIVER_TOKENS`` events are kept, chronologically, front-aligned; padding slots have
+# tok_valid = 0 and tok_tile_id = -1 (never tile 0).
+#
+# Every tok_feat channel is invariant under the exact 18x group (3! suit perms x C3 dragon rotations): no suit id,
+# no dragon id -- only the in-suit number (the group never reverses 1..9), tile kind, wind id (winds are fixed by
+# the group), red / dora flags (relabel-safe), seats and timing. Tile identity lives ONLY in tok_tile_id, which
+# transforms as tok_tile_id -> SYM18_TILE_PERMS[sym][tok_tile_id] (padding stays -1).
+RIVER_TOKENS = 96
+RT_REL_SEAT = 0  # 0..3   : one-hot actor seat relative to current_player (0=me,1=right,2=across,3=left)
+RT_KIND = 4  # 4..6   : one-hot event kind [discard, riichi_decl, call]
+RT_TSUMOGIRI = 7  # 1 if a tsumogiri discard
+RT_NUM = 8  # 8..16  : one-hot in-suit number 1..9 (suited tiles only; honors / non-tile events all-zero)
+RT_TILE_KIND = 17  # 17..19 : one-hot [suited, wind, dragon] (all-zero for non-tile events)
+RT_WIND = 20  # 20..23 : one-hot E/S/W/N (winds only)
+RT_RED = 24  # 1 if the event's tile is a red five
+RT_DORA = 25  # 1 if the event's tile type is a revealed dora (counted from dora_indicators)
+RT_AFTER_RIICHI = 26  # 26..28 : opp rel 1/2/3 had declared riichi at or before this event
+RT_TURN_POS = 29  # event ordinal (0-based, among this round's public events) / 96
+RT_AGE = 30  # (n_events - 1 - ordinal) / 96 : 0 for the newest event
+RIVER_TOK_DIM = 31
+EV_DISCARD, EV_RIICHI, EV_CALL = 0, 1, 2
+
+# relation ids for the (query tile q, key tile k) attention bias, strictly invariant under the 18x group
+REL_SAME_SUIT_BASE = 0  # 0..16 : same suit, signed number diff num_q - num_k + 8
+REL_DIFF_SUIT = 17  # 17 / 18 : different suits, + (num_q == num_k)
+REL_DRAGON_BASE = 19  # 19..21 : both dragons, (q - k) mod 3 (C3-cyclic invariant)
+REL_WIND_BASE = 22  # 22 / 23 : both winds, + (q == k)
+REL_CROSS = 24  # different categories (suited / wind / dragon)
+REL_PAD = 25  # key token has no tile (padding or riichi declaration)
+NUM_REL_IDS = 26
+
+
+def build_rel_bias_table() -> jnp.ndarray:
+    """(34, 34) int32 REL[q, k] in 0..NUM_REL_IDS-2; REL[g(q), g(k)] == REL[q, k] for every 18x element g."""
+    rel = np.zeros((NUM_TILE_TYPES, NUM_TILE_TYPES), np.int32)
+    for q in range(NUM_TILE_TYPES):
+        for k in range(NUM_TILE_TYPES):
+            cq = 0 if q < 27 else (1 if q < 31 else 2)
+            ck = 0 if k < 27 else (1 if k < 31 else 2)
+            if cq == 0 and ck == 0:
+                nq, nk = q % 9, k % 9
+                rel[q, k] = (REL_SAME_SUIT_BASE + nq - nk + 8) if q // 9 == k // 9 else (REL_DIFF_SUIT + int(nq == nk))
+            elif cq == 2 and ck == 2:
+                rel[q, k] = REL_DRAGON_BASE + (q - k) % 3
+            elif cq == 1 and ck == 1:
+                rel[q, k] = REL_WIND_BASE + int(q == k)
+            else:
+                rel[q, k] = REL_CROSS
+    return jnp.asarray(rel)
+
+
+REL_TABLE_NP = np.asarray(build_rel_bias_table())
+
+
+def rel_ids_for_tokens(tok_tile_id: jnp.ndarray) -> jnp.ndarray:
+    """(..., N) token tile ids (-1 = none) -> (..., 34, N) int32 relation ids (REL_PAD for non-tile keys)."""
+    t = jnp.asarray(tok_tile_id, jnp.int32)
+    rel = jnp.take(jnp.asarray(REL_TABLE_NP), jnp.maximum(t, 0), axis=1)  # (34, ..., N)
+    rel = jnp.moveaxis(rel, 0, -2)  # (..., 34, N)
+    return jnp.where(t[..., None, :] >= 0, rel, REL_PAD)
+
+
+def sym18_tok_tile_id(tok_tile_id: jnp.ndarray, sym_idx) -> jnp.ndarray:
+    """Relabel token tile ids by group element ``sym_idx`` (forward map g); padding (-1) stays -1."""
+    t = jnp.asarray(tok_tile_id, jnp.int32)
+    g = jnp.asarray(SYM18_TILE_PERMS)[sym_idx]
+    return jnp.where(t >= 0, jnp.take(g, jnp.maximum(t, 0), axis=-1), -1).astype(jnp.int32)
+
+
+def fast_observe_river_tokens(state) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Public event tokens for ``state.current_player``. Zero hidden information.
+
+    Reads ONLY ``round_state.action_history``, ``round_state.dora_indicators`` and ``current_player``.
+    Returns ``(tok_feat (RIVER_TOKENS, RIVER_TOK_DIM) float32, tok_tile_id (RIVER_TOKENS,) int32,
+    tok_valid (RIVER_TOKENS,) float32)``. Turn 0 (empty history) -> all padding, tok_valid.sum() == 0.
+    """
+    rs = state.round_state
+    c_p = state.current_player.astype(jnp.int32)
+    ah = rs.action_history.astype(jnp.int32)  # (3, L) [player, action/tile, tsumogiri]
+    L = ah.shape[1]
+    pos = jnp.arange(L, dtype=jnp.int32)
+    a = ah[1]
+    valid = ah[0] >= 0
+    is_disc = valid & (ah[2] >= 0) & (a >= 0) & (a < NUM_TILE_TYPES + 3)
+    is_riichi = valid & (ah[2] < 0) & (a == Action.RIICHI)
+    is_open_call = valid & (ah[2] < 0) & (a >= Action.PON) & (a <= Action.CHI_R_RED)
+    is_self_kan = valid & (ah[2] < 0) & (a >= 37) & (a < 71)
+    is_call = is_open_call | is_self_kan
+    is_ev = is_disc | is_riichi | is_call
+
+    # tile of each event: discards -> the tile; open calls -> latest discard strictly before; self-kan -> a - 37
+    raw_tile = jnp.where(is_disc, a, -1)  # red-aware
+    last_disc_pos = jax.lax.cummax(jnp.where(is_disc, pos, -1))
+    prev_disc_pos = jnp.concatenate([jnp.full((1,), -1, jnp.int32), last_disc_pos[:-1]])
+    called_raw = jnp.where(prev_disc_pos >= 0, raw_tile[jnp.maximum(prev_disc_pos, 0)], -1)
+    raw_tile = jnp.where(is_open_call, called_raw, jnp.where(is_self_kan, a - 37, raw_tile))
+    tile = _fold_red(raw_tile)  # -1 stays -1
+    tile = jnp.where(is_ev & (tile >= 0) & (tile < NUM_TILE_TYPES), tile, -1)
+    red = (raw_tile >= NUM_TILE_TYPES) & (tile >= 0)
+
+    rel = jnp.where(valid, (ah[0] - c_p) % NUM_PLAYERS, 0)
+    kind = jnp.where(is_disc, EV_DISCARD, jnp.where(is_riichi, EV_RIICHI, EV_CALL))
+
+    # riichi of each opponent (rel 1..3) at or before each position
+    riichi_by = is_riichi[None, :] & (rel[None, :] == jnp.arange(1, NUM_PLAYERS)[:, None])  # (3, L)
+    r_pos = jnp.where(riichi_by.any(1), jnp.argmax(riichi_by, axis=1), L)  # first RIICHI step (L = none)
+    after_riichi = (pos[:, None] >= r_pos[None, :]).astype(jnp.float32)  # (L, 3)
+
+    ind = rs.dora_indicators[:MAX_DORA_INDICATORS].astype(jnp.int32)
+    dora_cnt = _onehot34(dora_indicator_to_dora(ind)).sum(0)  # (34,)
+    is_dora = (jnp.take(dora_cnt, jnp.maximum(tile, 0)) > 0) & (tile >= 0)
+
+    suited = (tile >= 0) & (tile < 27)
+    wind = (tile >= 27) & (tile < 31)
+    dragon = tile >= 31
+    num_oh = jax.nn.one_hot(jnp.where(suited, tile % 9, -1), 9, dtype=jnp.float32)
+    tkind_oh = jax.nn.one_hot(jnp.where(suited, 0, jnp.where(wind, 1, jnp.where(dragon, 2, -1))), 3, dtype=jnp.float32)
+    wind_oh = jax.nn.one_hot(jnp.where(wind, tile - 27, -1), 4, dtype=jnp.float32)
+
+    ordinal = jnp.cumsum(is_ev.astype(jnp.int32)) - 1  # (L,) 0-based among events
+    n_ev = is_ev.sum().astype(jnp.int32)
+    f = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
+    feat = jnp.concatenate(
+        [
+            jax.nn.one_hot(rel, NUM_PLAYERS, dtype=jnp.float32),
+            jax.nn.one_hot(kind, 3, dtype=jnp.float32),
+            f(is_disc & (ah[2] == 1))[:, None],
+            num_oh,
+            tkind_oh,
+            wind_oh,
+            f(red)[:, None],
+            f(is_dora)[:, None],
+            after_riichi,
+            (f(ordinal) / RIVER_TOKENS)[:, None],
+            (f(n_ev - 1 - ordinal) / RIVER_TOKENS)[:, None],
+        ],
+        axis=1,
+    )  # (L, RIVER_TOK_DIM)
+
+    # keep the last RIVER_TOKENS events, chronologically into slots 0..; everything else scatters out of range
+    first_kept = jnp.maximum(n_ev - RIVER_TOKENS, 0)
+    slot = jnp.where(is_ev & (ordinal >= first_kept), ordinal - first_kept, RIVER_TOKENS)
+    tok_feat = jnp.zeros((RIVER_TOKENS, RIVER_TOK_DIM), jnp.float32).at[slot].set(feat, mode='drop')
+    tok_tile_id = jnp.full((RIVER_TOKENS,), -1, jnp.int32).at[slot].set(tile, mode='drop')
+    tok_valid = jnp.zeros((RIVER_TOKENS,), jnp.float32).at[slot].set(1.0, mode='drop')
+    return tok_feat, tok_tile_id, tok_valid
+
+
+# ======================================================================================
+# 9. v4 additions: open-hand yaku readiness + hand value (glob only, 8 dims)
+#    (everything above is unchanged; v1 / v2 / v3 callers keep their layouts)
+# ======================================================================================
+# tile_feat v4 == tile_feat v3 (42 channels, bit-identical); glob_feat v4 = v3 dims 0..43 + the 8 below.
+# Every new dim is a sum / max / threshold over tile CLASSES that the 18x group maps onto themselves
+# (all dragons, the fixed seat / prevalent winds, the 3 suits as a set, terminals+honors, simples, the
+# revealed-dora multiset which relabels together with the indicators, red fives), so each is EXACTLY
+# 18x-invariant. Sources: own concealed hand / hand_with_red, own melds (public), own seat wind, round,
+# dora_indicators (public) -- no opponent hand, can_win, fan, deck or ura-dora.
+GC_YAKUHAI_PAIR = 44  # 1 if own hand + melds hold >= 2 of a dragon / own seat wind / prevalent wind
+GC_YAKUHAI_TRIPLET = 45  # same with >= 3 (concealed triplet or pon / kan)
+GC_TANYAO_VALID = 46  # 1 if own hand + melds contain no terminal / honor
+GC_NON_TANYAO_FRAC = 47  # (# terminal + honor tiles in own hand + melds) / 14
+GC_MAX_HONITSU_FRAC = 48  # max_suit (suit + honor tiles) / 14
+GC_MAX_CHINITSU_FRAC = 49  # max_suit (suit tiles) / 14
+GC_PAIR_TRIPLET_SCORE = 50  # (# types with >= 2 in own concealed hand + # own pon/kan melds) / 5, clipped to 1.5
+GC_OWN_DORA = 51  # (dora tiles in own hand + melds, multiplicity per indicator, + own red fives) / 8
+FAST_TILE_CHANNELS_V4 = FAST_TILE_CHANNELS_V3  # 42
+FAST_GLOB_DIM_V4 = 52
+YAKU_TILE_NORM = 14.0
+PAIR_TRIPLET_NORM = 5.0
+PAIR_TRIPLET_CLIP = 1.5
+OWN_DORA_NORM = 8.0
+
+_YAOCHU_MASK = np.zeros(NUM_TILE_TYPES, np.float32)
+_YAOCHU_MASK[_THIRTEEN_ORPHAN_IDX] = 1.0  # 1/9 of each suit + all honors
+_SUIT3_ONEHOT = np.eye(4, dtype=np.float32)[_TILE_SUIT][:, :3]  # (34, 3) m/p/s membership (honors all-zero)
+_HONOR_MASK = (_TILE_SUIT == 3).astype(np.float32)
+
+
+def open_yaku_features(state) -> jnp.ndarray:
+    """(8,) float32 v4 glob extension for ``state.current_player`` (layout GC_YAKUHAI_PAIR..GC_OWN_DORA)."""
+    rs = state.round_state
+    pl = state.players
+    c_p = state.current_player.astype(jnp.int32)
+    hand = pl.hand[c_p].astype(jnp.float32)  # (34,) concealed, red folded in
+    own_melds = pl.melds[c_p]  # (N_MELD,) uint16, public
+    meld_cnt = _meld_tile_counts(own_melds).sum(0)  # (34,)
+    own = hand + meld_cnt  # every tile the player holds or has melded (kan = 4)
+
+    seat_wind = 27 + rs.seat_wind[c_p].astype(jnp.int32)
+    prevalent = 27 + (rs.round.astype(jnp.int32) // 4) % 4
+    yaku_mask = (jnp.arange(NUM_TILE_TYPES) >= 31) | (jnp.arange(NUM_TILE_TYPES) == seat_wind) | (
+        jnp.arange(NUM_TILE_TYPES) == prevalent)
+    yaku_cnt = jnp.where(yaku_mask, own, 0.0)
+
+    yaochu = own @ jnp.asarray(_YAOCHU_MASK)
+    suit_cnt = own @ jnp.asarray(_SUIT3_ONEHOT)  # (3,)
+    honor_cnt = own @ jnp.asarray(_HONOR_MASK)
+
+    valid = own_melds != EMPTY_MELD
+    n_pon_kan = (valid & ~Meld.is_chi(own_melds)).sum().astype(jnp.float32)
+    pair_triplet = jnp.minimum(((hand >= 2).sum().astype(jnp.float32) + n_pon_kan) / PAIR_TRIPLET_NORM, PAIR_TRIPLET_CLIP)
+
+    ind = rs.dora_indicators[:MAX_DORA_INDICATORS].astype(jnp.int32)
+    dora_cnt = _onehot34(dora_indicator_to_dora(ind)).sum(0)  # (34,) multiplicity per revealed indicator
+    red_hand = (pl.hand_with_red[c_p, NUM_TILE_TYPES:] > 0).sum()
+    red_meld = (Meld.contains_red(own_melds).astype(bool) & valid).sum()
+    own_dora = own @ dora_cnt + (red_hand + red_meld).astype(jnp.float32)
+
+    f32 = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
+    return jnp.stack([
+        f32((yaku_cnt >= 2).any()),
+        f32((yaku_cnt >= 3).any()),
+        f32(yaochu == 0),
+        yaochu / YAKU_TILE_NORM,
+        jnp.max(suit_cnt + honor_cnt) / YAKU_TILE_NORM,
+        jnp.max(suit_cnt) / YAKU_TILE_NORM,
+        pair_triplet,
+        own_dora / OWN_DORA_NORM,
+    ]).astype(jnp.float32)
+
+
+def fast_observe_v4(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v3`` + 8 open-yaku / hand-value glob dims. Still public / leak-free.
+
+    Returns ``(tile_feat (34, FAST_TILE_CHANNELS_V4), glob_feat (FAST_GLOB_DIM_V4,))`` float32;
+    ``tile_feat`` and ``glob_feat[:44]`` are bit-identical to ``fast_observe_v3``.
+    """
+    tile_feat, glob_feat = fast_observe_v3(state, shanten_cache)
+    return tile_feat, jnp.concatenate([glob_feat, open_yaku_features(state)]).astype(jnp.float32)
+
+
+# ======================================================================================
+# 10. v5 additions: exact tenpai wait quality, non-riichi yaku / call-yaku confirmation,
+#     and rank/4th-place distance (glob only, +8 dims -> 60 dims; strictly 18x-invariant)
+# ======================================================================================
+GC_IS_TENPAI = 52
+GC_TENPAI_LIVE_WAITS = 53
+GC_GOOD_WAIT = 54
+GC_BAD_WAIT = 55
+GC_HAS_NONRIICHI_YAKU = 56
+GC_CALL_CONFIRMS_YAKU = 57
+GC_OWN_RANK_NORM = 58
+GC_SCORE_GAP_4TH = 59
+FAST_TILE_CHANNELS_V5 = FAST_TILE_CHANNELS_V4  # 42
+FAST_GLOB_DIM_V5 = 60
+
+
+def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v4`` + 8 strictly 18x-invariant rule features for riichi/dama/call/rank decisions."""
+    tile_feat, gf4 = fast_observe_v4(state, shanten_cache)
+    rs = state.round_state
+    pl = state.players
+    c_p = state.current_player.astype(jnp.int32)
+    f32 = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
+
+    cur_sh = jnp.round(gf4[FAST_GLOB_DIM] * 8.0)  # exact integer shanten
+    is_tenpai = cur_sh <= 0.0
+    # Max live wait count among min-shanten legal discards (TC_UKEIRE is raw_ukeire / 32.0)
+    live_waits = jnp.where(
+        is_tenpai,
+        jnp.max(tile_feat[:, TC_UKEIRE] * tile_feat[:, FAST_TILE_CHANNELS + 1]) * UKEIRE_NORM,
+        0.0,
+    )
+    good_wait = is_tenpai & (live_waits >= 6.0)
+    bad_wait = is_tenpai & (live_waits <= 4.0)
+
+    # Non-riichi yaku indicator (yakuhai triplet, pure tanyao, pure honitsu/chinitsu, or chiitoi >=6 pairs)
+    hand = pl.hand[c_p].astype(jnp.float32)
+    n_pairs = (hand >= 2.0).sum()
+    has_yaku = (
+        (gf4[GC_YAKUHAI_TRIPLET] > 0.5)
+        | (gf4[GC_TANYAO_VALID] > 0.5)
+        | (gf4[GC_MAX_HONITSU_FRAC] >= 0.999)
+        | (n_pairs >= 6)
+    )
+
+    # Call-node yaku confirmation: on call nodes, does calling target confirm yakuhai or keep pure tanyao?
+    has_target = gf4[GC_HAS_TARGET] > 0.5
+    tgt = _fold_red(rs.target.astype(jnp.int32))
+    tgt_safe = jnp.clip(tgt, 0, NUM_TILE_TYPES - 1)
+    seat_wind = 27 + rs.seat_wind[c_p].astype(jnp.int32)
+    prevalent = 27 + (rs.round.astype(jnp.int32) // 4) % 4
+    tgt_is_yakuhai = (tgt >= 31) | (tgt == seat_wind) | (tgt == prevalent)
+    tgt_completes_yakuhai = tgt_is_yakuhai & (hand[tgt_safe] >= 2.0)
+    tgt_is_simple = jnp.asarray(_YAOCHU_MASK)[tgt_safe] < 0.5
+    call_confirms_yaku = has_target & (
+        (gf4[GC_YAKUHAI_TRIPLET] > 0.5)
+        | tgt_completes_yakuhai
+        | ((gf4[GC_TANYAO_VALID] > 0.5) & tgt_is_simple)
+    )
+
+    # Rank and distance to 4th place (100% public scores)
+    scores = rs.score.astype(jnp.float32)  # (4,) in units of 100 pts
+    own_sc = scores[c_p]
+    n_ahead = (scores > own_sc).sum().astype(jnp.float32)
+    rank_norm = n_ahead / 3.0
+    gap_4th = jnp.clip((own_sc - jnp.min(scores)) / 200.0, 0.0, 2.0)
+
+    extra = jnp.stack([
+        f32(is_tenpai),
+        jnp.clip(live_waits / 12.0, 0.0, 2.0),
+        f32(good_wait),
+        f32(bad_wait),
+        f32(has_yaku),
+        f32(call_confirms_yaku),
+        rank_norm,
+        gap_4th,
+    ]).astype(jnp.float32)
+    return tile_feat, jnp.concatenate([gf4, extra]).astype(jnp.float32)

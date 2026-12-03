@@ -1,0 +1,24 @@
+{
+  "episodes": 256,
+  "decisions": 15454,
+  "ret_std": 0.22871,
+  "v_pub": {
+    "train_ev": 0.0661,
+    "val_ev": 0.0409,
+    "val_corr": 0.2024,
+    "val_mse": 0.046728
+  },
+  "v_priv_now": {
+    "train_ev": 0.0657,
+    "val_ev": 0.0482,
+    "val_corr": 0.2195,
+    "val_mse": 0.046449
+  },
+  "v_priv_future": {
+    "train_ev": 0.0637,
+    "val_ev": 0.0248,
+    "val_corr": 0.1596,
+    "val_mse": 0.0486
+  },
+  "v_priv_future_shuffled_val_ev": 0.0247
+}

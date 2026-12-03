@@ -1,0 +1,262 @@
+{
+  "v5_base": {
+    "mahjax": {
+      "kyoku": 1029,
+      "net_pts_per_kyoku": -530.5,
+      "win_rate": 0.1788,
+      "dealin_rate": 0.1827,
+      "dealin_by_opp_state": {
+        "into_riichi_cnt": 89,
+        "into_riichi_frac": 0.4734,
+        "into_riichi_rate": 0.0865,
+        "into_open_cnt": 78,
+        "into_open_frac": 0.4149,
+        "into_open_rate": 0.0758,
+        "into_dama_cnt": 24,
+        "into_dama_frac": 0.1277,
+        "into_dama_rate": 0.0233
+      },
+      "dealin_by_own_state": {
+        "while_riichi_frac": 0.3351,
+        "while_open_frac": 0.1702,
+        "while_closed_tenpai_frac": 0.016,
+        "while_closed_nontenpai_frac": 0.4947
+      },
+      "defense_vs_opp_riichi": {
+        "nontenpai_discards": 1711,
+        "nontenpai_genbutsu_choice_rate": 0.6187,
+        "nontenpai_closed_genbutsu_rate": 0.6192,
+        "nontenpai_open_genbutsu_rate": 0.6098,
+        "tenpai_genbutsu_choice_rate": 0.4516
+      },
+      "riichi_quality": {
+        "rate": 0.3265,
+        "post_win_rate": 0.4018,
+        "post_dealin_rate": 0.1845,
+        "post_ryukyoku_rate": 0.1518,
+        "net_pts_per_riichi": 1334.2,
+        "avg_turn": 9.32,
+        "avg_wait_types": 1.6,
+        "avg_wait_live_tiles": 4.63,
+        "good_wait_ge6_rate": 0.3187,
+        "bad_wait_le4_rate": 0.625
+      },
+      "call_quality": {
+        "rate": 0.1506,
+        "post_win_rate": 0.3097,
+        "post_dealin_rate": 0.2,
+        "post_ryukyoku_rate": 0.071,
+        "avg_win_pts": 3635.4,
+        "avg_dealin_pts": -5241.9,
+        "net_pts_per_call": -414.8
+      },
+      "closed_nonriichi_quality": {
+        "rate": 0.5228,
+        "win_rate": 0.0019,
+        "dealin_rate": 0.1766,
+        "net_pts_per_kyoku": -1728.4
+      },
+      "situational_net_pts": {
+        "oya": -116.4,
+        "ko": -651.1,
+        "east": -520.6,
+        "south1_3": -597.6,
+        "all_last": -302.3
+      }
+    },
+    "mortal": {
+      "kyoku": 3087,
+      "net_pts_per_kyoku": 174.2,
+      "win_rate": 0.2268,
+      "dealin_rate": 0.1179,
+      "dealin_by_opp_state": {
+        "into_riichi_cnt": 164,
+        "into_riichi_frac": 0.4505,
+        "into_riichi_rate": 0.0531,
+        "into_open_cnt": 161,
+        "into_open_frac": 0.4423,
+        "into_open_rate": 0.0522,
+        "into_dama_cnt": 44,
+        "into_dama_frac": 0.1209,
+        "into_dama_rate": 0.0143
+      },
+      "dealin_by_own_state": {
+        "while_riichi_frac": 0.2582,
+        "while_open_frac": 0.2885,
+        "while_closed_tenpai_frac": 0.0659,
+        "while_closed_nontenpai_frac": 0.4011
+      },
+      "defense_vs_opp_riichi": {
+        "nontenpai_discards": 6011,
+        "nontenpai_genbutsu_choice_rate": 0.8336,
+        "nontenpai_closed_genbutsu_rate": 0.8416,
+        "nontenpai_open_genbutsu_rate": 0.7889,
+        "tenpai_genbutsu_choice_rate": 0.4961
+      },
+      "riichi_quality": {
+        "rate": 0.197,
+        "post_win_rate": 0.4934,
+        "post_dealin_rate": 0.1546,
+        "post_ryukyoku_rate": 0.1299,
+        "net_pts_per_riichi": 2602.1,
+        "avg_turn": 8.8,
+        "avg_wait_types": 1.83,
+        "avg_wait_live_tiles": 5.64,
+        "good_wait_ge6_rate": 0.54,
+        "bad_wait_le4_rate": 0.3816
+      },
+      "call_quality": {
+        "rate": 0.288,
+        "post_win_rate": 0.3476,
+        "post_dealin_rate": 0.117,
+        "post_ryukyoku_rate": 0.1249,
+        "avg_win_pts": 5091.3,
+        "avg_dealin_pts": -5814.4,
+        "net_pts_per_call": 645.7
+      },
+      "closed_nonriichi_quality": {
+        "rate": 0.5151,
+        "win_rate": 0.0572,
+        "dealin_rate": 0.1044,
+        "net_pts_per_kyoku": -1017.7
+      },
+      "situational_net_pts": {
+        "oya": 787.5,
+        "ko": -39.2,
+        "east": 167.6,
+        "south1_3": 201.8,
+        "all_last": 97.0
+      }
+    }
+  },
+  "v5_risk60": {
+    "mahjax": {
+      "kyoku": 1070,
+      "net_pts_per_kyoku": -498.3,
+      "win_rate": 0.1598,
+      "dealin_rate": 0.1495,
+      "dealin_by_opp_state": {
+        "into_riichi_cnt": 61,
+        "into_riichi_frac": 0.3812,
+        "into_riichi_rate": 0.057,
+        "into_open_cnt": 78,
+        "into_open_frac": 0.4875,
+        "into_open_rate": 0.0729,
+        "into_dama_cnt": 22,
+        "into_dama_frac": 0.1375,
+        "into_dama_rate": 0.0206
+      },
+      "dealin_by_own_state": {
+        "while_riichi_frac": 0.3875,
+        "while_open_frac": 0.175,
+        "while_closed_tenpai_frac": 0.0125,
+        "while_closed_nontenpai_frac": 0.4313
+      },
+      "defense_vs_opp_riichi": {
+        "nontenpai_discards": 1898,
+        "nontenpai_genbutsu_choice_rate": 0.7099,
+        "nontenpai_closed_genbutsu_rate": 0.7092,
+        "nontenpai_open_genbutsu_rate": 0.7222,
+        "tenpai_genbutsu_choice_rate": 0.3962
+      },
+      "riichi_quality": {
+        "rate": 0.3075,
+        "post_win_rate": 0.3982,
+        "post_dealin_rate": 0.1854,
+        "post_ryukyoku_rate": 0.1641,
+        "net_pts_per_riichi": 1188.8,
+        "avg_turn": 9.22,
+        "avg_wait_types": 1.6,
+        "avg_wait_live_tiles": 4.64,
+        "good_wait_ge6_rate": 0.3129,
+        "bad_wait_le4_rate": 0.6258
+      },
+      "call_quality": {
+        "rate": 0.1439,
+        "post_win_rate": 0.2597,
+        "post_dealin_rate": 0.1818,
+        "post_ryukyoku_rate": 0.0584,
+        "avg_win_pts": 3087.5,
+        "avg_dealin_pts": -4800.0,
+        "net_pts_per_call": -546.8
+      },
+      "closed_nonriichi_quality": {
+        "rate": 0.5486,
+        "win_rate": 0.0,
+        "dealin_rate": 0.121,
+        "net_pts_per_kyoku": -1431.2
+      },
+      "situational_net_pts": {
+        "oya": -334.9,
+        "ko": -545.8,
+        "east": -419.9,
+        "south1_3": -642.9,
+        "all_last": -354.0
+      }
+    },
+    "mortal": {
+      "kyoku": 3210,
+      "net_pts_per_kyoku": 163.3,
+      "win_rate": 0.2296,
+      "dealin_rate": 0.1231,
+      "dealin_by_opp_state": {
+        "into_riichi_cnt": 182,
+        "into_riichi_frac": 0.4608,
+        "into_riichi_rate": 0.0567,
+        "into_open_cnt": 172,
+        "into_open_frac": 0.4354,
+        "into_open_rate": 0.0536,
+        "into_dama_cnt": 47,
+        "into_dama_frac": 0.119,
+        "into_dama_rate": 0.0146
+      },
+      "dealin_by_own_state": {
+        "while_riichi_frac": 0.2278,
+        "while_open_frac": 0.3392,
+        "while_closed_tenpai_frac": 0.0759,
+        "while_closed_nontenpai_frac": 0.3722
+      },
+      "defense_vs_opp_riichi": {
+        "nontenpai_discards": 6139,
+        "nontenpai_genbutsu_choice_rate": 0.8397,
+        "nontenpai_closed_genbutsu_rate": 0.8465,
+        "nontenpai_open_genbutsu_rate": 0.8023,
+        "tenpai_genbutsu_choice_rate": 0.5047
+      },
+      "riichi_quality": {
+        "rate": 0.1916,
+        "post_win_rate": 0.4959,
+        "post_dealin_rate": 0.1431,
+        "post_ryukyoku_rate": 0.1366,
+        "net_pts_per_riichi": 2556.9,
+        "avg_turn": 8.75,
+        "avg_wait_types": 1.85,
+        "avg_wait_live_tiles": 5.7,
+        "good_wait_ge6_rate": 0.5424,
+        "bad_wait_le4_rate": 0.3777
+      },
+      "call_quality": {
+        "rate": 0.2879,
+        "post_win_rate": 0.3658,
+        "post_dealin_rate": 0.1418,
+        "post_ryukyoku_rate": 0.1288,
+        "avg_win_pts": 4833.7,
+        "avg_dealin_pts": -5696.2,
+        "net_pts_per_call": 513.9
+      },
+      "closed_nonriichi_quality": {
+        "rate": 0.5206,
+        "win_rate": 0.0563,
+        "dealin_rate": 0.1053,
+        "net_pts_per_kyoku": -911.5
+      },
+      "situational_net_pts": {
+        "oya": 651.4,
+        "ko": -6.6,
+        "east": 133.5,
+        "south1_3": 220.0,
+        "all_last": 101.3
+      }
+    }
+  }
+}

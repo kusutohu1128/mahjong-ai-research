@@ -1,0 +1,84 @@
+{
+  "#5_v3_45m": {
+    "name": "#5_v3_45m",
+    "completed_episodes": 64,
+    "total_decisions": 4265,
+    "ret_std": 0.20154,
+    "vpub": {
+      "mse": 0.037845,
+      "explained_var": 0.0689,
+      "corr": 0.2645
+    },
+    "vpriv_real": {
+      "mse": 0.038243,
+      "explained_var": 0.0598,
+      "corr": 0.2592
+    },
+    "vpriv_shuffled_spriv": {
+      "mse": 0.039738,
+      "explained_var": 0.0224,
+      "corr": 0.2007
+    },
+    "vpriv_zero_spriv": {
+      "mse": 0.03901,
+      "explained_var": 0.0425,
+      "corr": 0.2307
+    },
+    "mean_abs_diff_vpriv_vs_vpub": 0.02337,
+    "mean_abs_diff_vpriv_real_vs_shuf": 0.02849,
+    "corr_vpriv_vs_vpub": 0.8958,
+    "aux_def": {
+      "tenpai_base_rate": 0.1256,
+      "tenpai_pred_mean": 0.138,
+      "tenpai_auroc": 0.9806,
+      "tenpai_brier": 0.03391,
+      "deal_base_rate": 0.0171,
+      "deal_pred_mean": 0.01739,
+      "deal_auroc_all": 0.9109,
+      "deal_auroc_when_opp_tenpai": 0.7647,
+      "deal_recall_at_top5_when_opp_tenpai": 0.4186
+    },
+    "elapsed_sec": 38.1
+  },
+  "#6_v3_2h45m": {
+    "name": "#6_v3_2h45m",
+    "completed_episodes": 64,
+    "total_decisions": 4180,
+    "ret_std": 0.22098,
+    "vpub": {
+      "mse": 0.045484,
+      "explained_var": 0.0726,
+      "corr": 0.2713
+    },
+    "vpriv_real": {
+      "mse": 0.044335,
+      "explained_var": 0.0938,
+      "corr": 0.311
+    },
+    "vpriv_shuffled_spriv": {
+      "mse": 0.046672,
+      "explained_var": 0.0461,
+      "corr": 0.2418
+    },
+    "vpriv_zero_spriv": {
+      "mse": 0.046863,
+      "explained_var": 0.0643,
+      "corr": 0.2663
+    },
+    "mean_abs_diff_vpriv_vs_vpub": 0.0227,
+    "mean_abs_diff_vpriv_real_vs_shuf": 0.03455,
+    "corr_vpriv_vs_vpub": 0.926,
+    "aux_def": {
+      "tenpai_base_rate": 0.1659,
+      "tenpai_pred_mean": 0.1659,
+      "tenpai_auroc": 0.9751,
+      "tenpai_brier": 0.04524,
+      "deal_base_rate": 0.02285,
+      "deal_pred_mean": 0.01946,
+      "deal_auroc_all": 0.9078,
+      "deal_auroc_when_opp_tenpai": 0.7801,
+      "deal_recall_at_top5_when_opp_tenpai": 0.4294
+    },
+    "elapsed_sec": 35.2
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "K": 16,
+  "riichi_vs_dama": {
+    "n": 48,
+    "split_half_sign_agree_all": 0.6042,
+    "split_half_sign_agree_gt_1se": 0.8846,
+    "frac_gt_1se": 0.5417,
+    "all": {
+      "n": 48,
+      "dama_better_rate": 0.3125,
+      "mean_A_crn": 0.05124,
+      "median_se": 0.05074
+    },
+    "yaku_and_bad_wait": {
+      "n": 5,
+      "dama_better_rate": 0.4,
+      "mean_A_crn": -0.0218,
+      "median_se": 0.11047
+    },
+    "yaku_and_good_wait": {
+      "n": 8,
+      "dama_better_rate": 0.5,
+      "mean_A_crn": 0.04566,
+      "median_se": 0.03582
+    },
+    "no_yaku": {
+      "n": 35,
+      "dama_better_rate": 0.2571,
+      "mean_A_crn": 0.06295,
+      "median_se": 0.04529
+    }
+  },
+  "call_vs_pass": {
+    "n": 48,
+    "split_half_sign_agree_all": 0.6875,
+    "split_half_sign_agree_gt_1se": 0.9545,
+    "call_better_rate_all": 0.3958,
+    "call_better_rate_yaku_confirmed": 0.75,
+    "call_better_rate_yaku_unconfirmed": 0.2188,
+    "mean_A_crn_all": -0.01083
+  },
+  "elapsed_sec": 647.1
+}

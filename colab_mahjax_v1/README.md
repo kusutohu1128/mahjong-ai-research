@@ -23,3 +23,9 @@ python colab_mahjax_v1/phase2b_arm_bplus.py --train-seconds 600 --eval-seeds 32 
 Only load trusted local pickle files. The phase 1 diagnostic uses Colab paths and expects a compatible local checkpoint in that environment. The selected Colab launchers require separate CLI installation, credentials, and compute authorization; they are not executed by the mock tests. Published commands are illustrative and have not been rerun end-to-end for this snapshot.
 
 Reports in `results/` are copied from recorded experiments, with nonportable function repr strings removed from the Phase 1 report and private paths/receipts omitted from the older campaign verdict summary. Seed-cluster confidence intervals are exploratory; a single training root cannot establish robustness. Training episodes for single-round arms are **rounds**, not hanchan.
+
+## December 3 extension
+
+The latest source includes B++ trainers, public river attention, v3/v4/v5 observation features, CRN branching, diagnostic scripts and the independent-engine evaluator. See [December 3 research](../docs/MAHJAX_RESEARCH_20261203.md). The evaluator requires a separately obtained compatible Mortal implementation, libriichi build and checkpoint, plus locally generated actor weights. No third-party weights or binaries are distributed. The current source is not a pinned historical source snapshot for every report.
+
+The standalone `bench_tpu_workload.py` contains only the workload extracted from the recorded TPU benchmark driver; it does not allocate VMs. Run it only in an appropriately provisioned environment. The original account-specific provisioning script and raw TPU report are not distributed. The new reports remove private paths, per-game records and wall-seed lists; aggregate and block-level metrics are retained where present.

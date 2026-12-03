@@ -843,9 +843,11 @@ def main():
     report = {
         'arm': 'B+', 'arm_name': ARM_NAME, 'args': vars(args),
         'features': {'shanten_obs': not args.disable_shanten, 'sym18': not args.disable_sym18,
-                     'pfsp': not args.disable_pfsp, 'tile_channels': n_tc, 'glob_dim': n_gd,
+                     'pfsp': not args.disable_pfsp, 'aux_def_coef': float(args.aux_def_coef),
+                     'tile_channels': n_tc, 'glob_dim': n_gd,
                      'B_self': fns['B_self'], 'B_opp': fns['B_opp']},
         'jax_devices': [str(d) for d in jax.devices()],
+        'jax_device_kinds': [getattr(d, 'device_kind', str(d)) for d in jax.devices()],
         'actor_params': n_actor, 'critic_priv_params': n_critic,
         'compile_sec_excluded': round(compile_sec, 1), 'train_sec_used': round(train_sec, 1),
         'iterations': it, 'totals': tot, 'snapshot_pool': pool.summary(),

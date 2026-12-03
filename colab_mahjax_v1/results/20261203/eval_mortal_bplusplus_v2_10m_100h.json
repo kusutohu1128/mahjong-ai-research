@@ -1,0 +1,214 @@
+{
+  "args": {
+    "actor_params": "<WORKSPACE>/colab_mahjax_v1/phase2d_bplusplus_v2_600s/actor_params_Bplusplus_v2.pkl",
+    "mortal_ckpt": "",
+    "blocks": 25,
+    "chunk_blocks": 5,
+    "seed_start": 1000000,
+    "seed_key": 2026120301,
+    "out_json": "<WORKSPACE>/colab_mahjax_v1/eval_mortal_bplusplus_v2_10m_100h.json",
+    "mortal_device": "cuda",
+    "mortal_agari_guard": false,
+    "self_test": false,
+    "parity_games": 2,
+    "parity_max_steps": 3000,
+    "parity_seed": 777,
+    "skip_arena": false,
+    "keep_logs": ""
+  },
+  "actor": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/phase2d_bplusplus_v2_600s/actor_params_Bplusplus_v2.pkl",
+    "sha256": "b48f226882c252c78936783cf93416bae6d39e77884a0e2923334a5f18c4b495",
+    "obs_version": "v3",
+    "obs_dims": [
+      42,
+      44
+    ],
+    "river_attn": true
+  },
+  "protocol": "1v3 Duplicate (libriichi OneVsThree): each block seed played 4x, challenger rotated over seats 0..3",
+  "tenhou_pt_table": [
+    90.0,
+    45.0,
+    0.0,
+    -135.0
+  ],
+  "env": {
+    "python": "3.11.15",
+    "jax": "0.10.2",
+    "cpus": 24
+  },
+  "mortal": {
+    "version": 4,
+    "conv_channels": 192,
+    "num_blocks": 40,
+    "torch": "2.14.1+cu130",
+    "device": "cuda",
+    "threads": 12,
+    "agari_guard": false,
+    "greedy": true,
+    "path": "<WORKSPACE>/checkpoints/teacher-mortal-582500/mortal_582500.pth",
+    "sha256": "738e0d6e3c0ce9671629554ad39abd147d2ffbac676e80b194c83f2acc0fea20"
+  },
+  "stats": {
+    "blocks": 25,
+    "hanchans": 100,
+    "mean_rank": 3.25,
+    "rank_delta_vs_2.5": 0.75,
+    "rank_ci95_bootstrap": [
+      3.06,
+      3.44
+    ],
+    "p_two_sided_bootstrap": 0.0,
+    "mean_tenhou_pt": -60.75,
+    "tenhou_pt_ci95_bootstrap": [
+      -77.85,
+      -43.65
+    ],
+    "rank_ci95_t": [
+      3.0523967569438013,
+      3.4476032430561987
+    ],
+    "tenhou_pt_ci95_t": [
+      -79.0325477160983,
+      -42.46745228390169
+    ]
+  },
+  "rank_distribution_1234": [
+    7,
+    16,
+    22,
+    55
+  ],
+  "rank_rate_1234": [
+    0.07,
+    0.16,
+    0.22,
+    0.55
+  ],
+  "mean_rank_by_start_seat": {
+    "0": 3.12,
+    "1": 3.24,
+    "2": 3.08,
+    "3": 3.56
+  },
+  "block_ranks": [
+    3.5,
+    3.5,
+    4.0,
+    2.5,
+    2.75,
+    3.0,
+    3.25,
+    3.5,
+    3.0,
+    4.0,
+    3.25,
+    3.75,
+    3.0,
+    3.25,
+    2.25,
+    3.0,
+    3.25,
+    3.75,
+    3.5,
+    2.75,
+    3.75,
+    3.25,
+    4.0,
+    2.75,
+    2.75
+  ],
+  "block_pts": [
+    -90.0,
+    -67.5,
+    -135.0,
+    22.5,
+    -11.25,
+    -45.0,
+    -56.25,
+    -90.0,
+    -45.0,
+    -135.0,
+    -56.25,
+    -101.25,
+    0.0,
+    -56.25,
+    11.25,
+    -45.0,
+    -56.25,
+    -101.25,
+    -90.0,
+    -11.25,
+    -101.25,
+    -56.25,
+    -135.0,
+    -33.75,
+    -33.75
+  ],
+  "telemetry": {
+    "mahjax_per_kyoku": {
+      "kyoku": 1046,
+      "win_rate": 0.1243,
+      "tsumo_rate": 0.0554,
+      "deal_in_rate": 0.2027,
+      "riichi_rate": 0.3164,
+      "call_rate": 0.0354,
+      "ryukyoku_rate": 0.1606,
+      "avg_win_points": 8178.5,
+      "avg_deal_in_points": -5411.3
+    },
+    "mortal_ref_per_kyoku": {
+      "kyoku": 3138,
+      "win_rate": 0.2406,
+      "tsumo_rate": 0.0822,
+      "deal_in_rate": 0.1115,
+      "riichi_rate": 0.1912,
+      "call_rate": 0.2881,
+      "ryukyoku_rate": 0.1606,
+      "avg_win_points": 6712.8,
+      "avg_deal_in_points": -5148.9
+    }
+  },
+  "bridge": {
+    "decisions": 15827,
+    "model_decisions": 14336,
+    "forced_decisions": 1491,
+    "ron_then_call_stage2_queries": 0,
+    "fallback_count": 0,
+    "own_hand_tracker_mismatch": 0,
+    "target_tracker_mismatch": 0,
+    "pruned_by_libriichi": {},
+    "chosen_kind": {
+      "dahai": 12216,
+      "none": 3080,
+      "reach": 331,
+      "chi": 46,
+      "ron": 72,
+      "tsumo": 58,
+      "ryukyoku": 9,
+      "ankan": 12,
+      "pon": 2,
+      "daiminkan": 1
+    },
+    "latency_ms": {
+      "per_decision_p50": 1.39,
+      "per_decision_p99": 2.614,
+      "react_batch_call_p50": 5.168,
+      "react_batch_call_p99": 9.527,
+      "react_batch_call_max": 2310.888,
+      "mean_batch_size": 3.86,
+      "calls": 4096
+    },
+    "jit_buckets_compiled": [
+      1,
+      2,
+      4,
+      8,
+      16
+    ],
+    "jit_compile_sec": 10.37
+  },
+  "arena_sec": 163.9,
+  "elapsed_sec": 168.5
+}

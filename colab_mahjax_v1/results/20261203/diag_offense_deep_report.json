@@ -1,0 +1,142 @@
+{
+  "v3_45m": {
+    "mahjax": {
+      "open_call_yaku_diagnosis": {
+        "first_open_calls": 165,
+        "no_clear_yaku_path_rate": 0.0303,
+        "confirmed_yaku_rate": 0.5818,
+        "yakuhai_meld_rate": 0.5697,
+        "tanyao_valid_rate": 0.2485
+      },
+      "dama_opportunity_diagnosis": {
+        "total_yaku_tenpai_opps": 157,
+        "chose_dama_rate": 0.051,
+        "chose_riichi_rate": 0.949
+      },
+      "riichi_by_live_wait": {
+        "bad_le4": {
+          "count": 165,
+          "net_pts": 1197.0,
+          "win_rate": 0.3879,
+          "dealin_rate": 0.1515
+        },
+        "mid_5": {
+          "count": 24,
+          "net_pts": 50.0,
+          "win_rate": 0.25,
+          "dealin_rate": 0.1667
+        },
+        "good_ge6": {
+          "count": 100,
+          "net_pts": 4098.0,
+          "win_rate": 0.65,
+          "dealin_rate": 0.15
+        }
+      }
+    },
+    "mortal": {
+      "open_call_yaku_diagnosis": {
+        "first_open_calls": 897,
+        "no_clear_yaku_path_rate": 0.0379,
+        "confirmed_yaku_rate": 0.6109,
+        "yakuhai_meld_rate": 0.4905,
+        "tanyao_valid_rate": 0.3857
+      },
+      "dama_opportunity_diagnosis": {
+        "total_yaku_tenpai_opps": 466,
+        "chose_dama_rate": 0.3798,
+        "chose_riichi_rate": 0.6202
+      },
+      "riichi_by_live_wait": {
+        "bad_le4": {
+          "count": 218,
+          "net_pts": 2273.4,
+          "win_rate": 0.4771,
+          "dealin_rate": 0.1055
+        },
+        "mid_5": {
+          "count": 48,
+          "net_pts": 3866.7,
+          "win_rate": 0.5833,
+          "dealin_rate": 0.0833
+        },
+        "good_ge6": {
+          "count": 295,
+          "net_pts": 4156.6,
+          "win_rate": 0.5797,
+          "dealin_rate": 0.1085
+        }
+      }
+    }
+  },
+  "v3_2h45m": {
+    "mahjax": {
+      "open_call_yaku_diagnosis": {
+        "first_open_calls": 307,
+        "no_clear_yaku_path_rate": 0.0358,
+        "confirmed_yaku_rate": 0.4984,
+        "yakuhai_meld_rate": 0.4495,
+        "tanyao_valid_rate": 0.2671
+      },
+      "dama_opportunity_diagnosis": {
+        "total_yaku_tenpai_opps": 132,
+        "chose_dama_rate": 0.0379,
+        "chose_riichi_rate": 0.9621
+      },
+      "riichi_by_live_wait": {
+        "bad_le4": {
+          "count": 173,
+          "net_pts": 868.8,
+          "win_rate": 0.3526,
+          "dealin_rate": 0.1503
+        },
+        "mid_5": {
+          "count": 19,
+          "net_pts": 3415.8,
+          "win_rate": 0.5789,
+          "dealin_rate": 0.1579
+        },
+        "good_ge6": {
+          "count": 75,
+          "net_pts": 4604.0,
+          "win_rate": 0.5867,
+          "dealin_rate": 0.1333
+        }
+      }
+    },
+    "mortal": {
+      "open_call_yaku_diagnosis": {
+        "first_open_calls": 915,
+        "no_clear_yaku_path_rate": 0.0372,
+        "confirmed_yaku_rate": 0.6361,
+        "yakuhai_meld_rate": 0.506,
+        "tanyao_valid_rate": 0.3792
+      },
+      "dama_opportunity_diagnosis": {
+        "total_yaku_tenpai_opps": 481,
+        "chose_dama_rate": 0.4075,
+        "chose_riichi_rate": 0.5925
+      },
+      "riichi_by_live_wait": {
+        "bad_le4": {
+          "count": 240,
+          "net_pts": 2718.8,
+          "win_rate": 0.4833,
+          "dealin_rate": 0.1
+        },
+        "mid_5": {
+          "count": 51,
+          "net_pts": 2268.6,
+          "win_rate": 0.3922,
+          "dealin_rate": 0.1176
+        },
+        "good_ge6": {
+          "count": 299,
+          "net_pts": 3781.3,
+          "win_rate": 0.5987,
+          "dealin_rate": 0.1171
+        }
+      }
+    }
+  }
+}

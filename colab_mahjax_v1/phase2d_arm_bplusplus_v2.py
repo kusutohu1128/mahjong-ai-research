@@ -1,0 +1,1361 @@
+"""Phase 2d: Arm B++ v2 = Arm B++ v1.2 (phase2c_arm_bplusplus.py) + 34x96 relation-biased river cross-attention
++ fixed call/aggressive anchor opponent mixing.
+
+Everything not listed below is Arm B++ v1.2 verbatim (42-ch fast_observe_v3, PASS=+1.2 / RIICHI=+0.8 init bias,
+per-decision-type bucketed advantage norm, EMA target-GRP potential reward, aux_def + aux_hand training-only heads,
+target-KL 0.025, single-round contexts from a zero-base side pool, per-player GAE, privileged critic, fp16 trunk +
+dynamic loss scaling, exact 18x symmetry augmentation, PFSP-lite snapshot pool, Duplicate eval + telemetry).
+
+  1. River tokens (fast_mahjax.fast_observe_river_tokens): the last 96 PUBLIC discard / riichi / call events of the
+     round, (96, 31) 18x-invariant features + (96,) tile ids (-1 = none) + (96,) valid flags. Zero hidden info.
+  2. Actor v2 (actor_apply_v2): Q = tile_feat (34, 42) -> (34, H=4, d_k=16); K, V = tok_feat -> (96, 4, 16);
+     logits = QK^T / sqrt(d_k) + rel_bias[head, REL_TABLE[q, tok_tile_id]] (S3xC3-invariant relation ids), padding
+     masked with -1e9, output forced to exactly 0 when no token is valid (turn 0 -> never NaN). The (34, 64) output
+     is concatenated onto tile_feat -> (34, 106) -> 1D-ResNet trunk (d_model 128, 6 blocks, hidden 256, fp16 matmuls,
+     fp32 attention logits / heads). Unlike the v1 actor (flattened 34x8 tile projection + per-action pi rows), every
+     path is EXACTLY 18x-equivariant: h pools tiles with mean/max (invariant), tile-action logits come only from
+     per-tile heads + per-action-TYPE offsets from h, the red-five bias is shared across suits, and pi only produces
+     the 16 group-invariant actions 71..86. The aux heads are equivariant too (deal-in / opp-hand per tile from the
+     tile representation x, tenpai from h).
+  3. Anchor mixing (--anchor-params, --anchor-frac 0.15): a frozen call-style checkpoint (obs version auto-detected
+     from its input dims; v1..v4 inputs are prefixes of the v4 obs, so they are slices -- no extra observation
+     pass) plays the 3 opponent seats of each PFSP-half env with probability --anchor-frac, resampled per episode.
+     Anchor envs play anchor regardless of whether the PFSP pool returned a snapshot or self-play, are excluded from
+     the PFSP win-rate statistics and reported separately (anchor_r_mean / anchor_eps).
+  4. Arm B++ v3 (--obs-version v4, the new default): fast_mahjax.fast_observe_v4 = v3 tile features + 8 exactly
+     18x-invariant open-yaku / hand-value glob dims (yakuhai pair / triplet, tanyao, terminal+honor frac, honitsu /
+     chinitsu frac, pair-triplet score, own dora + red count) -> (34, 42) / (52,). v1/v2/v3 stay selectable and every
+     older checkpoint (any size) still plays as an opponent / anchor via prefix slices. The trunk scales via
+     --d-model/--n-blocks/--hidden/--attn-heads/--attn-dk (e.g. 192/8/384/6/16 ~ 2.2M actor params); the actor
+     architecture is inferred from parameter shapes (infer_arch_v2), so no extra config travels with a checkpoint.
+
+Usage (Colab; fast_mahjax.py, mahjax_ppo_v1.py, phase2_ab_trainer.py, phase2b_arm_bplus.py, phase2c_arm_bplusplus.py
+next to this file):
+    python phase2d_arm_bplusplus_v2.py --train-seconds 600 --eval-seeds 32 \
+        --v2-params /content/v2_ppgae_params.pkl --arm-b-params /content/actor_params_B.pkl \
+        --arm-bplus-params /content/actor_params_Bplusplus.pkl --anchor-params /content/actor_params_anchor.pkl \
+        --out-dir /content/out
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import math
+import pickle
+import sys
+import time
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+for _p in (str(_HERE), '/content'):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from fast_mahjax import (  # noqa: E402
+    FAST_GLOB_DIM_V3,
+    FAST_GLOB_DIM_V4,
+    FAST_GLOB_DIM_V5,
+    FAST_TILE_CHANNELS,
+    FAST_TILE_CHANNELS_V2,
+    FAST_TILE_CHANNELS_V3,
+    FAST_TILE_CHANNELS_V4,
+    FAST_TILE_CHANNELS_V5,
+    FAST_GLOB_DIM,
+    FAST_GLOB_DIM_V2,
+    NUM_REL_IDS,
+    NUM_SYM18,
+    PC_OPP_CAN_WIN,
+    PC_OPP_HAND,
+    RIVER_TOK_DIM,
+    RIVER_TOKENS,
+    apply_sym18,
+    apply_sym18_priv,
+    fast_observe,
+    fast_observe_privileged,
+    fast_observe_river_tokens,
+    fast_observe_v2,
+    fast_observe_v3,
+    fast_observe_v4,
+    fast_observe_v5,
+    init_single_with_context,
+    load_shanten_cache_flat,
+    rel_ids_for_tokens,
+    step_skip_forced,
+    sym18_tok_tile_id,
+)
+from phase2_ab_trainer import (  # noqa: E402
+    F16,
+    F32,
+    NUM_ACTIONS,
+    _dense16,
+    _dense_init,
+    _gelu,
+    _ln,
+    _ln_init,
+    _tile_conv,
+    actor_apply,
+)
+from phase2b_arm_bplus import obs_dims_of  # noqa: E402
+
+ARM_NAME = 'single_grp_priv_plusplus_v2_river_attn'
+TAG = '[P2d-B++v2]'
+
+ATTN_HEADS = 4
+ATTN_DK = 16
+NON_TILE_ACTION_START = 71  # actions 71..86 are invariant under the 18x group
+N_NON_TILE_ACTIONS = NUM_ACTIONS - NON_TILE_ACTION_START  # 16
+_RED_ROWS = jnp.array([4, 13, 22])
+
+# obs versions: every version's (tile, glob) input is a PREFIX of the v4 observation (v4 tile == v3 tile,
+# v4 glob = v3 glob + 8 open-yaku dims), so ONE fast_observe_v4 pass serves v1/v2/v3/v4 actors by slicing.
+OBS_VERSIONS = {
+    'v1': ((lambda st, sc: fast_observe(st)), FAST_TILE_CHANNELS, FAST_GLOB_DIM),
+    'v2': (fast_observe_v2, FAST_TILE_CHANNELS_V2, FAST_GLOB_DIM_V2),
+    'v3': (fast_observe_v3, FAST_TILE_CHANNELS_V3, FAST_GLOB_DIM_V3),
+    'v4': (fast_observe_v4, FAST_TILE_CHANNELS_V4, FAST_GLOB_DIM_V4),
+    'v5': (fast_observe_v5, FAST_TILE_CHANNELS_V5, FAST_GLOB_DIM_V5),
+}
+OBS_DIMS = {k: (tc, gd) for k, (_, tc, gd) in OBS_VERSIONS.items()}
+OBS_BY_DIMS = {v: k for k, v in OBS_DIMS.items()}
+DEFAULT_OBS_VERSION = 'v4'
+LATE_ROUND = 6  # half-game round index >= 6 = South-3, South-4 (All-Last), West sudden death
+CKPT_FILES = ('actor_params_Bplusplus_v2.pkl', 'critic_params_Bplusplus_v2.pkl', 'grp_params_Bplusplus_v2.pkl',
+              'grp_target_params_Bplusplus_v2.pkl')
+
+
+# ======================================================================================
+# Actor v2: relation-biased river cross-attention + exactly 18x-equivariant 1D-ResNet
+# ======================================================================================
+def is_attn_params(params) -> bool:
+    return isinstance(params, dict) and 'river_attn' in params
+
+
+def attn_obs_dims_of(params):
+    """(tile_channels, glob_dim) of an attention checkpoint (stem input = 3 * (tile_ch + attn_out))."""
+    out = int(params['river_attn']['o']['w'].shape[1])
+    return int(params['stem']['w'].shape[0]) // 3 - out, int(params['glob_in']['w'].shape[0])
+
+
+def infer_arch_v2(params) -> dict:
+    """Architecture of an attention (actor v2) checkpoint, read purely from its parameter shapes.
+
+    actor_apply_v2 itself is shape-driven (heads from rel_bias, d_k from q, blocks from the list), so this is
+    only needed for reporting / re-initialising -- any (d_model, n_blocks, hidden, heads, d_k) loads as-is.
+    """
+    ra = params['river_attn']
+    heads = int(ra['rel_bias'].shape[0])
+    n_tc, n_gd = attn_obs_dims_of(params)
+    return {'obs_version': OBS_BY_DIMS.get((n_tc, n_gd), '?'), 'tile_channels': n_tc, 'glob_dim': n_gd,
+            'd_model': int(params['stem']['w'].shape[1]), 'n_blocks': len(params['blocks']),
+            'hidden': int(params['fc']['w'].shape[1]), 'attn_heads': heads,
+            'attn_dk': int(ra['q']['w'].shape[1]) // heads}
+
+
+def count_params(tree) -> int:
+    return sum(int(np.prod(x.shape)) for x in jax.tree_util.tree_leaves(tree))
+
+
+def init_river_attn(key, n_tc, heads=ATTN_HEADS, d_k=ATTN_DK):
+    ks = jax.random.split(key, 4)
+    hd = heads * d_k
+    return {
+        'q': _dense_init(ks[0], n_tc, hd),
+        'k': _dense_init(ks[1], RIVER_TOK_DIM, hd),
+        'v': _dense_init(ks[2], RIVER_TOK_DIM, hd),
+        'o': _dense_init(ks[3], hd, hd),
+        'rel_bias': jnp.zeros((heads, NUM_REL_IDS), F32),
+    }
+
+
+def init_actor_v2(key, n_tc, n_gd, d_model=128, n_blocks=6, hidden=256, heads=ATTN_HEADS, d_k=ATTN_DK):
+    ks = jax.random.split(key, 10 + 2 * n_blocks)
+    blocks = []
+    for i in range(n_blocks):
+        blocks.append({
+            'ln1': _ln_init(d_model),
+            'c1': _dense_init(ks[10 + 2 * i], 3 * d_model, d_model),
+            'ln2': _ln_init(d_model),
+            'c2': _dense_init(ks[11 + 2 * i], 3 * d_model, d_model, scale=0.1 * math.sqrt(2.0 / (3 * d_model))),
+        })
+    return {
+        'river_attn': init_river_attn(ks[8], n_tc, heads, d_k),
+        'stem': _dense_init(ks[0], 3 * (n_tc + heads * d_k), d_model),
+        'glob_in': _dense_init(ks[1], n_gd, d_model),
+        'blocks': blocks,
+        'ln_out': _ln_init(d_model),
+        'tile_head': _dense_init(ks[2], d_model, 3, scale=0.01),  # [discard, self-kan, red-discard delta] per tile
+        'red_bias': jnp.zeros((1,), F32),  # shared by the 3 red fives (a per-suit bias would break the 18x group)
+        'type_head': _dense_init(ks[9], hidden, 3, scale=0.01),  # h -> offset for [discard, red discard, self-kan]
+        'glob_mlp': _dense_init(ks[4], n_gd, hidden),
+        'fc': _dense_init(ks[5], 2 * d_model + hidden, hidden),
+        'ln_h': _ln_init(hidden),
+        'pi': _dense_init(ks[6], hidden, N_NON_TILE_ACTIONS, scale=0.01),  # actions 71..86
+        'vpub': _dense_init(ks[7], hidden, 1, scale=0.01),
+    }
+
+
+def set_init_bias_v2(actor_p, pass_bias, riichi_bias):
+    from mahjax.common.action import Action
+    b = actor_p['pi']['b']
+    b = b.at[int(Action.PASS) - NON_TILE_ACTION_START].set(jnp.float32(pass_bias))
+    b = b.at[int(Action.RIICHI) - NON_TILE_ACTION_START].set(jnp.float32(riichi_bias))
+    return {**actor_p, 'pi': {**actor_p['pi'], 'b': b}}
+
+
+def river_attention(p, tile_feat, tok_feat, tok_tile_id, tok_valid):
+    """(B,34,C), (B,N,31), (B,N), (B,N) -> (B,34,H*d_k) f32. Exactly 0 where no token is valid."""
+    B, NT = tile_feat.shape[0], tile_feat.shape[1]
+    N = tok_feat.shape[1]
+    H = p['rel_bias'].shape[0]
+    HD = p['q']['w'].shape[1]
+    dk = HD // H
+    q = _dense16(p['q'], tile_feat).reshape(B, NT, H, dk)
+    k = _dense16(p['k'], tok_feat).reshape(B, N, H, dk)
+    v = _dense16(p['v'], tok_feat).reshape(B, N, H, dk)
+    s = jnp.einsum('bqhd,bkhd->bhqk', q.astype(F16), k.astype(F16), preferred_element_type=F32) / math.sqrt(dk)
+    rel = rel_ids_for_tokens(tok_tile_id)  # (B, 34, N)
+    # Matmul instead of jnp.take: avoids 20M-thread FP32 atomicAdd contention on 26 buckets in backward (23,900x faster on Ampere!)
+    oh_rel = jax.nn.one_hot(rel, p['rel_bias'].shape[1], dtype=F32)  # (B, 34, N, 26)
+    s = s + jnp.einsum('bqnr,hr->bhqn', oh_rel, p['rel_bias'])  # fp32 (B, H, 34, N)
+    valid = tok_valid > 0.5
+    s = jnp.where(valid[:, None, None, :], s, -1e9)
+    w = jax.nn.softmax(s, axis=-1) * valid[:, None, None, :]  # finite even if all masked; padding weight exactly 0
+    o = jnp.einsum('bhqk,bkhd->bqhd', w.astype(F16), v.astype(F16), preferred_element_type=F32).reshape(B, NT, HD)
+    o = _dense16(p['o'], o)
+    return jnp.where(valid.any(-1)[:, None, None], o, 0.0)
+
+
+def actor_trunk_v2(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid):
+    """-> logits (B,87) f32, V_pub (B,) f32, h (B,H) f32 [18x-invariant], x (B,34,D) f32 [18x-equivariant]."""
+    a = river_attention(p['river_attn'], tile_feat, tok_feat, tok_tile_id, tok_valid)
+    xin = jnp.concatenate([tile_feat.astype(F32), a], axis=-1)
+    x = _tile_conv(p['stem'], xin) + _dense16(p['glob_in'], glob_feat)[:, None, :]
+    for blk in p['blocks']:
+        y = _tile_conv(blk['c1'], _gelu(_ln(blk['ln1'], x)))
+        y = _tile_conv(blk['c2'], _gelu(_ln(blk['ln2'], y)))
+        x = x + y
+    x = _ln(p['ln_out'], x)  # (B,34,D) f32
+    g = _gelu(_dense16(p['glob_mlp'], glob_feat))
+    h = _gelu(_ln(p['ln_h'], _dense16(p['fc'], jnp.concatenate([x.mean(1), x.max(1), g], axis=-1))))
+    tl = x @ p['tile_head']['w'] + p['tile_head']['b']  # fp32 (B,34,3)
+    th = h @ p['type_head']['w'] + p['type_head']['b']  # fp32 (B,3)
+    rest = h @ p['pi']['w'] + p['pi']['b']  # fp32 (B,16)
+    red = tl[:, _RED_ROWS, 0] + tl[:, _RED_ROWS, 2] + p['red_bias'][0] + th[:, 1:2]
+    logits = jnp.concatenate([tl[..., 0] + th[:, 0:1], red, tl[..., 1] + th[:, 2:3], rest], axis=-1)
+    v_pub = (h @ p['vpub']['w'] + p['vpub']['b'])[:, 0]
+    return logits, v_pub, h, x
+
+
+def actor_apply_v2(actor_params, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid):
+    """PUBLIC-ONLY actor v2. (B,34,C),(B,G),(B,96,31),(B,96),(B,96) -> logits (B,87), V_pub (B,), h (B,H).
+    Accepts unbatched inputs too."""
+    unbatched = tile_feat.ndim == 2
+    if unbatched:
+        tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid = (
+            z[None] for z in (tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid))
+    logits, v, h, _ = actor_trunk_v2(actor_params, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid)
+    if unbatched:
+        return logits[0], v[0], h[0]
+    return logits, v, h
+
+
+# ---- training-only aux heads (stored in critic_params), equivariant versions ----
+def init_aux_def_v2(key, hidden=256, d_model=128):
+    k1, k2 = jax.random.split(key)
+    return {'tenpai': _dense_init(k1, hidden, 3, scale=0.01), 'dealin': _dense_init(k2, d_model, 1, scale=0.01)}
+
+
+def aux_def_apply_v2(p, h, x):
+    """-> tenpai logits (B,3) from invariant h, deal-in logits (B,34) per tile from equivariant x."""
+    return h.astype(F32) @ p['tenpai']['w'] + p['tenpai']['b'], (x @ p['dealin']['w'] + p['dealin']['b'])[..., 0]
+
+
+def init_aux_hand_v2(key, d_model=128):
+    return _dense_init(key, d_model, 3, scale=0.01)
+
+
+def aux_hand_apply_v2(p, x):
+    """x (B,34,D) -> (B,102) opp concealed counts / 4 in s_priv layout [right(34) | across(34) | left(34)]."""
+    y = x @ p['w'] + p['b']  # (B,34,3)
+    return jnp.swapaxes(y, 1, 2).reshape(x.shape[0], 3 * 34)
+
+
+# ======================================================================================
+# Observation bundle + policy adapters
+# ======================================================================================
+def obs_bundle(state, sc):
+    """(tf v5 (34,42), gf v5 (60,), tok_feat (96,31), tok_tile_id (96,), tok_valid (96,)) -- all public.
+    v1/v2/v3/v4 actors read prefixes of (tf, gf); bit-identical to their own obs."""
+    tf, gf = fast_observe_v5(state, sc)
+    tok, tid, tv = fast_observe_river_tokens(state)
+    return tf, gf, tok, tid, tv
+
+
+def policy_fn_for(params):
+    """-> (fn(params, o) -> (logits, v, h), description). o = obs_bundle output (batched).
+    Non-attention checkpoints (v1/v2/v3) get PREFIX slices of the v4 features (bit-identical to their own obs)."""
+    if is_attn_params(params):
+        n_tc, n_gd = attn_obs_dims_of(params)
+        fn = lambda p, o: actor_apply_v2(p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
+        arch = infer_arch_v2(params)
+        return fn, (f'attn-{arch["obs_version"]} d{arch["d_model"]}x{arch["n_blocks"]} h{arch["hidden"]} '
+                    f'H{arch["attn_heads"]}x{arch["attn_dk"]} {count_params(params):,}p')
+    dims = obs_dims_of(params)
+    assert dims in OBS_BY_DIMS, f'unexpected checkpoint obs dims {dims}'
+    n_tc, n_gd = dims
+    fn = lambda p, o: actor_apply(p, o[0][..., :n_tc], o[1][..., :n_gd])  # noqa: E731
+    return fn, OBS_BY_DIMS[dims]
+
+
+# ======================================================================================
+# Trainer (phase2c build() with the obs bundle, actor v2, equivariant aux heads and anchor mixing)
+# ======================================================================================
+def build(args):
+    import optax
+    import mahjax
+    from phase2_ab_trainer import (CTX_DIM, MAX_SLOTS, NP, RANK_REWARD, critic_apply, ctx_of, grp_features,
+                                   grp_logits, grp_value, kyoku_changed, masked_logits, observe_as, phi_after,
+                                   rank_soft_labels, tree_take, tree_where)
+    from phase2c_arm_bplusplus import bucket_normalize, decision_bucket, grp_ema_update
+    from phase3_v4_modules import (actor_apply_v4, actor_trunk_v4, bucket_normalize_safe,
+                                   defensive_shanten_logits, tile_critic_apply)
+
+    B, T = args.num_envs, args.rollout_len
+    B_opp = 0 if args.disable_pfsp else int(round(B * args.pfsp_frac))
+    B_self = B - B_opp
+    use_sym = not args.disable_sym18
+    use_bucket = not args.disable_bucket_adv_norm
+    use_bucket_floor = bool(getattr(args, 'bucket_sd_floor_global', False))
+    use_v4_actor = bool(getattr(args, 'use_v4_actor', False))
+    use_tile_critic = bool(getattr(args, 'use_tile_critic', False))
+    def_anchor_frac = float(getattr(args, 'def_anchor_frac', 0.0))
+    use_def_anchor = B_opp > 0 and def_anchor_frac > 0.0
+    self_def_frac = float(getattr(args, 'self_def_frac', 0.0))
+    self_def_alpha = float(getattr(args, 'self_def_alpha', 80.0))
+    use_self_def = use_v4_actor and B_opp > 0 and self_def_frac > 0.0
+    use_anchor = args.anchor_fn is not None and B_opp > 0 and args.anchor_frac > 0.0
+    anchor_fn = args.anchor_fn
+    n_tc, n_gd = OBS_DIMS[args.obs_version]
+    gamma, lam = args.gamma_single, args.gae_lambda
+
+    def our_apply(ap, o):
+        if use_v4_actor:
+            return actor_apply_v4(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+        return actor_apply_v2(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+
+    def our_trunk_full(ap, o):
+        if use_v4_actor:
+            lg, vpub, h, x, zt, zd = actor_trunk_v4(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+            return lg, vpub, h, x, zt, zd
+        lg, vpub, h, x = actor_trunk_v2(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+        return lg, vpub, h, x, None, None
+
+    def eval_critic(cp, h, x, sp):
+        if use_tile_critic:
+            return tile_critic_apply(cp, h, x, sp)
+        return critic_apply(cp, h, sp)
+
+    env_half = mahjax.make('red_4p', round_mode='half', order_points=[0, 0, 0, 0])
+    env_single = mahjax.make('red_4p', round_mode='single', order_points=[0, 0, 0, 0])
+    step_train = jax.vmap(functools.partial(step_skip_forced, env_single))
+    step_half = jax.vmap(functools.partial(step_skip_forced, env_half))
+    obs_v = jax.vmap(obs_bundle, in_axes=(0, None))
+    priv_v = jax.vmap(fast_observe_privileged)
+    ctx_v = jax.vmap(ctx_of)
+    grp_value_v = jax.vmap(grp_value, in_axes=(None, 0))
+    phi_after_v = jax.vmap(phi_after, in_axes=(None, 0))
+    pool_mult = args.reset_pool_mult
+    opp_env = jnp.arange(B) >= B_self
+    late_frac = float(args.late_game_frac)
+    use_dup = bool(args.duplicate_train) and B_opp > 0
+    if use_dup:
+        assert B_opp % NP == 0, (f'--duplicate-train needs B_opp (= round(num_envs * pfsp_frac) = {B_opp}) divisible '
+                                 f'by {NP}; adjust --num-envs/--pfsp-frac or pass --disable-duplicate-train')
+    _arB = jnp.arange(B)
+    # duplicate: every env of a PFSP-half 4-group (4g..4g+3) copies the deal key / context / anchor flag of its
+    # group leader and permanently sits the learner in seat 0/1/2/3 -> exact paired-deck rollouts, zero bias.
+    dup_src_B = jnp.where(opp_env, B_self + NP * ((_arB - B_self) // NP), _arB) if use_dup else _arB
+    dup_seat = (_arB - B_self) % NP
+
+    def dup_map(n):
+        i = jnp.arange(n)
+        return (i // B) * B + dup_src_B[i % B]  # pool layout: index m * B + b
+
+    def init_single_ctx(key, scores_rel, rnd, honba, kyo):
+        d = env_single.init(key).round_state.dealer.astype(jnp.int32)
+        j = (jnp.arange(NP) - d) % NP
+        st = init_single_with_context(env_single, key, scores_rel[j], rnd, honba, kyo)
+        iw = ((rnd + j) % NP).astype(jnp.int8)
+        return st.replace(round_state=st.round_state.replace(init_wind=iw))
+
+    init_single_ctx_v = jax.vmap(init_single_ctx)
+
+    def sample_contexts(side, key, n):
+        G = side['buf_nslot'].shape[0]
+        nb = jnp.minimum(side['count'], G)
+        kg, ks = jax.random.split(key)
+        g = jax.random.randint(kg, (n,), 0, jnp.maximum(nb, 1))
+        u = jax.random.uniform(ks, (n,))
+        s = jnp.clip(jnp.floor(u * side['buf_nslot'][g]).astype(jnp.int32), 0, MAX_SLOTS - 1)
+        ctx = side['buf_ctx'][g, s]
+        if late_frac > 0.0:
+            # South-3 / All-Last / West weighting: with prob late_frac draw uniformly among the stored VALID contexts
+            # with round >= LATE_ROUND (static shapes: inverse-CDF over the flattened (G*MAX_SLOTS) late mask);
+            # falls back to the uniform draw above when no late context exists yet.
+            kl1, kl2 = jax.random.split(jax.random.fold_in(key, 1))
+            valid = (jnp.arange(G)[:, None] < nb) & (jnp.arange(MAX_SLOTS)[None, :] < side['buf_nslot'][:, None])
+            late = (valid & (side['buf_ctx'][..., 4] >= LATE_ROUND)).reshape(-1)
+            cdf = jnp.cumsum(late.astype(jnp.int32))
+            n_late = cdf[-1]
+            r = jax.random.randint(kl1, (n,), 0, jnp.maximum(n_late, 1))
+            li = jnp.clip(jnp.searchsorted(cdf, r, side='right'), 0, G * MAX_SLOTS - 1)
+            use_late = (jax.random.uniform(kl2, (n,)) < late_frac) & (n_late > 0)
+            ctx = jnp.where(use_late[:, None], side['buf_ctx'].reshape(G * MAX_SLOTS, CTX_DIM)[li], ctx)
+        default = jnp.array([250, 250, 250, 250, 0, 0, 0, 0, 0, 1, 2, 3], F32)
+        ctx = jnp.where(nb > 0, ctx, default[None])
+        dealer = ctx[:, 7].astype(jnp.int32)
+        idx = (dealer[:, None] + jnp.arange(NP)[None]) % NP
+        scores_rel = jnp.take_along_axis(ctx[:, 0:4], idx, axis=1).astype(jnp.int32)
+        return scores_rel, ctx[:, 4].astype(jnp.int32), ctx[:, 5].astype(jnp.int32), ctx[:, 6].astype(jnp.int32)
+
+    def init_side(key):
+        Bs, G = args.side_envs, args.grp_buffer_games
+        st = jax.vmap(env_half.init)(jax.random.split(key, Bs))
+        slots = jnp.zeros((Bs, MAX_SLOTS, CTX_DIM), F32).at[:, 0].set(ctx_v(st))
+        return {
+            'st': st, 'slots': slots, 'nslot': jnp.ones((Bs,), jnp.int32),
+            'buf_ctx': jnp.zeros((G, MAX_SLOTS, CTX_DIM), F32), 'buf_nslot': jnp.ones((G,), jnp.int32),
+            'buf_lab': jnp.zeros((G, NP, NP), F32), 'count': jnp.zeros((), jnp.int32),
+        }
+
+    def side_run(actor_p, side, env_key, pol_key, sc):
+        Bs, G = args.side_envs, args.grp_buffer_games
+        ar = jnp.arange(Bs)
+
+        def body(c, _):
+            sd, ek, pk = c
+            st = sd['st']
+            ek, k_step, k_rst = jax.random.split(ek, 3)
+            pk, k_act = jax.random.split(pk)
+            lg, _, _ = our_apply(actor_p, obs_v(st, sc))
+            a = jax.random.categorical(k_act, masked_logits(lg, st.legal_action_mask))
+            st_n, _ = step_half(st, a, jax.random.split(k_step, Bs))
+            done = st_n.terminated
+            newk = kyoku_changed(st, st_n) & (sd['nslot'] < MAX_SLOTS)
+            si = jnp.clip(sd['nslot'], 0, MAX_SLOTS - 1)
+            slots = sd['slots'].at[ar, si].set(jnp.where(newk[:, None], ctx_v(st_n), sd['slots'][ar, si]))
+            nslot = sd['nslot'] + newk.astype(jnp.int32)
+            labels = jax.vmap(rank_soft_labels)(st_n.round_state.score)
+            wi = (sd['count'] + jnp.cumsum(done.astype(jnp.int32)) - 1) % G
+            wi = jnp.where(done, wi, G)
+            fresh = jax.vmap(env_half.init)(jax.random.split(k_rst, Bs))
+            fresh_slots = jnp.zeros_like(slots).at[:, 0].set(ctx_v(fresh))
+            sd = {
+                'st': tree_where(done, fresh, st_n),
+                'slots': jnp.where(done[:, None, None], fresh_slots, slots),
+                'nslot': jnp.where(done, 1, nslot),
+                'buf_ctx': sd['buf_ctx'].at[wi].set(slots, mode='drop'),
+                'buf_nslot': sd['buf_nslot'].at[wi].set(nslot, mode='drop'),
+                'buf_lab': sd['buf_lab'].at[wi].set(labels, mode='drop'),
+                'count': sd['count'] + done.sum().astype(jnp.int32),
+            }
+            return (sd, ek, pk), None
+
+        (side, env_key, pol_key), _ = jax.lax.scan(body, (side, env_key, pol_key), None, length=args.side_steps)
+        return side, env_key, pol_key
+
+    grp_opt = optax.adam(args.grp_lr)
+
+    def _grp_sample(side, key, n, val):
+        G = side['buf_nslot'].shape[0]
+        nb = jnp.minimum(side['count'], G)
+        kg, ks, kp = jax.random.split(key, 3)
+        if val:
+            g = 8 * jax.random.randint(kg, (n,), 0, jnp.maximum((nb + 7) // 8, 1))
+            w = (g < nb).astype(F32)
+        else:
+            g = jax.random.randint(kg, (n,), 0, jnp.maximum(nb, 1))
+            w = ((g % 8 != 0) & (g < nb)).astype(F32)
+        g = jnp.clip(g, 0, G - 1)
+        s = jnp.clip(jnp.floor(jax.random.uniform(ks, (n,)) * side['buf_nslot'][g]).astype(jnp.int32), 0, MAX_SLOTS - 1)
+        p = jax.random.randint(kp, (n,), 0, NP)
+        return jax.vmap(grp_features)(side['buf_ctx'][g, s], p), side['buf_lab'][g, p], w
+
+    def grp_train(gp, gos, side, key):
+        def one(c, k):
+            gp, gos = c
+            x, y, w = _grp_sample(side, k, args.grp_batch, val=False)
+
+            def lf(q):
+                ce = -(y * jax.nn.log_softmax(grp_logits(q, x), -1)).sum(-1)
+                return (ce * w).sum() / jnp.maximum(w.sum(), 1.0)
+
+            loss, gr = jax.value_and_grad(lf)(gp)
+            up, gos = grp_opt.update(gr, gos, gp)
+            return (optax.apply_updates(gp, up), gos), loss
+
+        (gp, gos), losses = jax.lax.scan(one, (gp, gos), jax.random.split(key, args.grp_steps))
+        return gp, gos, losses.mean()
+
+    def grp_val_r2(gp, side, key):
+        x, y, w = _grp_sample(side, key, 8192, val=True)
+        rr = jnp.asarray(RANK_REWARD)
+        r_true = y @ rr
+        r_pred = jax.nn.softmax(grp_logits(gp, x), -1) @ rr
+        ws = jnp.maximum(w.sum(), 1.0)
+        mu = (w * r_true).sum() / ws
+        sse = (w * jnp.square(r_pred - r_true)).sum()
+        sst = (w * jnp.square(r_true - mu)).sum()
+        return 1.0 - sse / jnp.maximum(sst, 1e-8), w.sum()
+
+    def values_all_seats(ap, cp, st, sc):
+        vs = []
+        for p in range(NP):
+            stp = jax.vmap(observe_as, in_axes=(0, None))(st, p)
+            _, _, h, x, _, _ = our_trunk_full(ap, obs_v(stp, sc))
+            vs.append(eval_critic(cp, h, x, priv_v(stp)))
+        return jnp.stack(vs, axis=1)
+
+    def _anc_codes(u, mask_opp):
+        # 0 = PFSP, 1 = call-style anchor, 2 = rule-based defensive anchor, 3 = self-derived aux_def risk opponent
+        f1 = args.anchor_frac if use_anchor else 0.0
+        f2 = def_anchor_frac if use_def_anchor else 0.0
+        f3 = self_def_frac if use_self_def else 0.0
+        code = jnp.where(u < f1, 1, jnp.where(u < f1 + f2, 2, jnp.where(u < f1 + f2 + f3, 3, 0))).astype(jnp.int32)
+        return jnp.where(mask_opp, code, 0)
+
+    def make_pool(side, env_key):
+        n = B * pool_mult
+        env_key, kp, kc = jax.random.split(env_key, 3)
+        sc_, rnd, hb, ky = sample_contexts(side, kc, n)
+        keys = jax.random.split(kp, n)
+        pool_anc = jnp.zeros((n,), jnp.int32)
+        if use_dup:
+            m = dup_map(n)
+            keys, sc_, rnd, hb, ky = keys[m], sc_[m], rnd[m], hb[m], ky[m]
+            if use_anchor or use_def_anchor or use_self_def:
+                ka = jax.random.fold_in(kp, 1)
+                pool_anc = _anc_codes(jax.random.uniform(ka, (n,))[m], jnp.tile(opp_env, pool_mult))
+        pool = init_single_ctx_v(keys, sc_, rnd, hb, ky)
+        return pool, ctx_v(pool), pool_anc, env_key
+
+    def sample_anchor(key):
+        if not (use_anchor or use_def_anchor or use_self_def):
+            return jnp.zeros((B,), jnp.int32)
+        u = jax.random.uniform(key, (B,))
+        if use_dup:
+            u = u[dup_src_B]  # one anchor code per 4-env duplicate group
+        return _anc_codes(u, opp_env)
+
+    def collect(ap, cp, gtp, side, opp_p, opp_live, anc_p, sc, carry):
+        st, ctxb, lseat, anc, env_key, pol_key = carry
+        pool, pool_ctx, pool_anc, env_key = make_pool(side, env_key)
+        pool_late = pool_ctx[:, 4] >= LATE_ROUND
+        uses = jnp.zeros((B,), jnp.int32)
+        ar = jnp.arange(B)
+
+        def body(c, _):
+            st, ctxb, lseat, anc, uses, ek, pk = c
+            ek, k_step, k_seat, k_anc = jax.random.split(ek, 4)
+            pk, k_act, k_opp, k_an = jax.random.split(pk, 4)
+            o = obs_v(st, sc)
+            mask = st.legal_action_mask
+            cpl = st.current_player.astype(jnp.int32)
+            lg, _, h, x, _, _ = our_trunk_full(ap, o)
+            ml = masked_logits(lg, mask)
+            a = jax.random.categorical(k_act, ml)
+            learner = jnp.ones((B,), bool)
+            if B_opp > 0:
+                o_opp = jax.tree_util.tree_map(lambda z: z[B_self:], o)
+                lg_o, _, _, _, zt_o, zd_o = our_trunk_full(opp_p, o_opp)
+                anc_o = anc[B_self:]
+                if use_self_def and zd_o is not None:
+                    # Self-derived defensive opponent (Opus #4): PFSP snapshot + aux_def risk penalty on non-tenpai
+                    p_ten_o = jax.nn.sigmoid(zt_o)
+                    p_deal_o = jax.nn.sigmoid(zd_o)
+                    act_o = (jnp.max(p_ten_o, axis=-1) >= 0.25).astype(F32)
+                    sh_o = jnp.round(o_opp[1][:, 43] * 8.0)
+                    aw_o = jnp.where((anc_o == 3) & (sh_o >= 1.0), self_def_alpha, 0.0) * act_o
+                    lg_o = lg_o.at[:, 0:34].add(-aw_o[:, None] * p_deal_o)
+                    lg_o = lg_o.at[:, 34:37].add(-aw_o[:, None] * p_deal_o[:, _RED_ROWS])
+                    ld_o = st.round_state.last_draw[B_self:].astype(jnp.int32)
+                    ld34_o = jnp.where(ld_o >= 34, (ld_o - 34) * 9 + 4, jnp.clip(ld_o, 0, 33))
+                    p_ld_o = p_deal_o[jnp.arange(B_opp), ld34_o] * (ld_o >= 0).astype(F32)
+                    lg_o = lg_o.at[:, 72].add(-aw_o * p_ld_o)  # Action.TSUMOGIRI == 72
+                a_o = jax.random.categorical(k_opp, masked_logits(lg_o, mask[B_self:]))
+                is_seat = cpl[B_self:] == lseat[B_self:]
+                is_l = opp_live | is_seat
+                if use_anchor:
+                    lg_a, _, _ = anchor_fn(anc_p, o_opp)
+                    a_a = jax.random.categorical(k_an, masked_logits(lg_a, mask[B_self:]))
+                    a_o = jnp.where(anc_o == 1, a_a, a_o)
+                if use_def_anchor:
+                    lg_d = defensive_shanten_logits(o_opp[0], o_opp[1], mask[B_self:])
+                    a_d = jnp.argmax(masked_logits(lg_d, mask[B_self:]), axis=-1)
+                    a_o = jnp.where(anc_o == 2, a_d, a_o)
+                if use_anchor or use_def_anchor or use_self_def:
+                    is_l = jnp.where(anc_o > 0, is_seat, is_l)
+                a = a.at[B_self:].set(jnp.where(is_l, a[B_self:], a_o))
+                learner = learner.at[B_self:].set(is_l)
+            logp = jnp.take_along_axis(jax.nn.log_softmax(ml, -1), a[:, None], 1)[:, 0]
+            sp = priv_v(st)
+            tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok': o[2].astype(F16), 'tid': o[3].astype(jnp.int8),
+                  'tv': o[4] > 0.5, 'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
+                  'val': eval_critic(cp, h, x, sp), 'lrn': learner}
+            st_n, _ = step_train(st, a, jax.random.split(k_step, B))
+            done = st_n.terminated
+            r4 = phi_after_v(gtp, st_n) - grp_value_v(gtp, ctxb)
+            tr['r4'] = jnp.where(done[:, None], r4, 0.0).astype(F32)
+            tr['done'] = done
+            is_any_anc = anc > 0
+            pv = done & opp_env & ~opp_live & ~is_any_anc
+            tr['opp_r'] = jnp.where(pv, r4[ar, lseat], 0.0).astype(F32)
+            tr['opp_done'] = pv
+            av = done & is_any_anc
+            tr['anc_r'] = jnp.where(av, r4[ar, lseat], 0.0).astype(F32)
+            tr['anc_done'] = av
+            tr['anc_dec'] = is_any_anc & learner
+            pidx = ar + B * (uses % pool_mult)
+            st_o = tree_where(done, tree_take(pool, pidx), st_n)
+            ctxb = jnp.where(done[:, None], pool_ctx[pidx], ctxb)
+            tr['late_rst'] = done & pool_late[pidx]
+            new_seat = jax.random.randint(k_seat, (B,), 0, NP)
+            if use_dup:
+                new_seat = jnp.where(opp_env, dup_seat, new_seat)
+                new_anc = pool_anc[pidx]  # k-th reset of every env in a 4-group shares deal, context AND anchor flag
+            else:
+                new_anc = sample_anchor(k_anc)
+            lseat = jnp.where(done, new_seat, lseat)
+            anc = jnp.where(done, new_anc, anc)
+            return (st_o, ctxb, lseat, anc, uses + done.astype(jnp.int32), ek, pk), tr
+
+        c, traj = jax.lax.scan(body, (st, ctxb, lseat, anc, uses, env_key, pol_key), None, length=T)
+        st, ctxb, lseat, anc, _, env_key, pol_key = c
+        v4_last = values_all_seats(ap, cp, st, sc)
+        stats = {'episodes': traj['done'].sum(), 'learner_frac': traj['lrn'].astype(F32).mean(),
+                 'late_ctx_frac': pool_late.astype(F32).mean(), 'late_resets': traj['late_rst'].sum(),
+                 'opp_r_sum': traj['opp_r'].sum(), 'opp_eps': traj['opp_done'].sum(),
+                 'anchor_r_sum': traj['anc_r'].sum(), 'anchor_eps': traj['anc_done'].sum(),
+                 'anchor_learner_frac': traj['anc_dec'].astype(F32).sum() / jnp.maximum(traj['lrn'].sum(), 1)}
+        for k in ('opp_r', 'opp_done', 'anc_r', 'anc_done', 'anc_dec', 'late_rst'):
+            del traj[k]
+        return (st, ctxb, lseat, anc, env_key, pol_key), traj, v4_last, stats
+
+    def per_player_gae(traj, v4_last):
+        def body(c, inp):
+            nv4, ar4, g4 = c
+            r4, v, d, p = inp
+            nt = (1.0 - d.astype(F32))[:, None]
+            nv4, g4 = nv4 * nt, g4 * nt
+            ar4 = ar4 * nt + r4
+            oh = jax.nn.one_hot(p, NP, dtype=F32)
+            delta = (ar4 * oh).sum(-1) + gamma * (nv4 * oh).sum(-1) - v
+            ng = delta + gamma * lam * (g4 * oh).sum(-1)
+            sel = oh > 0.5
+            return (jnp.where(sel, v[:, None], nv4), jnp.where(sel, 0.0, ar4),
+                    jnp.where(sel, ng[:, None], g4)), ng
+
+        init = (v4_last.astype(F32), jnp.zeros((B, NP), F32), jnp.zeros((B, NP), F32))
+        _, adv = jax.lax.scan(body, init, (traj['r4'], traj['val'].astype(F32), traj['done'], traj['cp']), reverse=True)
+        return adv, adv + traj['val'].astype(F32)
+
+    use_adaptive_kl = float(getattr(args, 'adaptive_kl_target', 0.0)) > 0.0
+    if use_adaptive_kl:
+        opt_a = optax.chain(
+            optax.clip_by_global_norm(args.max_grad_norm),
+            optax.adamw(args.lr, weight_decay=1e-4),
+        )
+    else:
+        sched_a = optax.linear_schedule(args.lr, args.lr * 0.3, args.lr_decay_steps)
+        opt_a = optax.chain(optax.clip_by_global_norm(args.max_grad_norm), optax.adamw(sched_a, weight_decay=1e-4))
+    opt_c = optax.chain(optax.clip_by_global_norm(args.max_grad_norm), optax.adam(args.critic_lr))
+    sym_v = jax.vmap(apply_sym18)
+    sym_priv_v = jax.vmap(apply_sym18_priv)
+    sym_tid_v = jax.vmap(sym18_tok_tile_id)
+    use_aux_def = args.aux_def_coef > 0.0
+    use_aux_hand = args.aux_hand_coef > 0.0
+
+    Ntot = T * B
+    mbs = args.minibatch_size
+    n_mb = Ntot // mbs
+
+    @jax.jit
+    def _prep_update(traj, v4_last, key):
+        adv, ret = per_player_gae(traj, v4_last)
+        keep = ('tf', 'gf', 'tok', 'tid', 'tv', 'mask', 'a', 'logp', 'sp')
+        flat = {k: traj[k].reshape((Ntot,) + traj[k].shape[2:]) for k in keep}
+        w_f = traj['lrn'].reshape(Ntot).astype(F32)
+        adv_f = adv.reshape(Ntot)
+        if use_bucket:
+            if use_bucket_floor:
+                adv_f, nstats = bucket_normalize_safe(
+                    adv_f, w_f, decision_bucket(flat['mask']), float(args.bucket_min_samples), sd_floor_global=True)
+            else:
+                adv_f, nstats = bucket_normalize(adv_f, w_f, decision_bucket(flat['mask']), float(args.bucket_min_samples))
+        else:
+            wsum = jnp.maximum(w_f.sum(), 1.0)
+            mu = (w_f * adv_f).sum() / wsum
+            sd = jnp.sqrt((w_f * jnp.square(adv_f - mu)).sum() / wsum)
+            adv_f = (adv_f - mu) / (sd + 1e-8)
+            nstats = {'adv_raw_std': sd}
+        ret_f = ret.reshape(Ntot)
+        ekeys = jax.random.split(key, args.ppo_epochs)
+        perms = jax.vmap(lambda k_: jax.random.permutation(k_, Ntot)[: n_mb * mbs].reshape(n_mb, mbs))(ekeys)
+        mkeys = jax.vmap(lambda k_: jax.random.split(jax.random.fold_in(k_, 1), n_mb))(ekeys)
+        return flat, adv_f, ret_f, w_f, perms, mkeys, nstats
+
+    @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3))
+    def _mb_step_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, idx, kmb, ent_c, call_ent_c, lr_scale):
+        mb = {k: v[idx] for k, v in flat.items()}
+        mb['adv'], mb['ret'], mb['w'] = adv_f[idx], ret_f[idx], w_f[idx]
+        if use_sym:  # tok_feat / tok_valid are 18x-invariant; only tile ids relabel
+            sym = jax.random.randint(kmb, (mbs,), 0, NUM_SYM18)
+            mb['tf'], mb['a'], mb['mask'] = sym_v(mb['tf'], mb['a'], mb['mask'], sym)
+            mb['sp'] = sym_priv_v(mb['sp'], sym)
+            mb['tid'] = sym_tid_v(mb['tid'].astype(jnp.int32), sym)
+
+        def loss_fn(params, scale):
+            ap__, cp__ = params
+            w = mb['w']
+            wn = jnp.maximum(w.sum(), 1.0)
+            wmean = lambda x: (w * x).sum() / wn  # noqa: E731
+            lg, vpub, h, x, z_ten_v4, z_deal_v4 = our_trunk_full(
+                ap__, (mb['tf'].astype(F32), mb['gf'], mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32)))
+            lpa = jax.nn.log_softmax(masked_logits(lg, mb['mask']), -1)
+            nlp = jnp.take_along_axis(lpa, mb['a'][:, None], 1)[:, 0]
+            ent_per = -jnp.where(mb['mask'], jnp.exp(lpa) * lpa, 0.0).sum(-1)
+            ent = wmean(ent_per)
+            cw = w * (decision_bucket(mb['mask']) == 1).astype(F32)
+            call_ent = (cw * ent_per).sum() / jnp.maximum(cw.sum(), 1.0)
+            lr_ = nlp - mb['logp']
+            ratio = jnp.exp(lr_)
+            pg = -wmean(jnp.minimum(ratio * mb['adv'], jnp.clip(ratio, 1 - args.clip_eps, 1 + args.clip_eps) * mb['adv']))
+            vpub_loss = 0.5 * wmean(jnp.square(vpub - mb['ret']))
+            sp = mb['sp'].astype(F32)
+            vpriv = eval_critic(cp__, jax.lax.stop_gradient(h), jax.lax.stop_gradient(x), sp)
+            vpriv_loss = 0.5 * wmean(jnp.square(vpriv - mb['ret']))
+            total = pg - ent_c * ent - call_ent_c * call_ent + args.vf_coef * vpriv_loss + args.vpub_aux_coef * vpub_loss
+            aux_def_loss = jnp.zeros((), F32)
+            aux_hand_loss = jnp.zeros((), F32)
+            if use_aux_def:  # s_priv used ONLY as a label
+                if use_v4_actor:
+                    z_ten, z_deal = z_ten_v4, z_deal_v4
+                else:
+                    z_ten, z_deal = aux_def_apply_v2(cp__['aux_def'], h, x)
+                opp_can_win = sp[:, PC_OPP_CAN_WIN:PC_OPP_CAN_WIN + 3 * 34].reshape(-1, 3, 34) > 0.5
+                bce = lambda z, y: optax.sigmoid_binary_cross_entropy(z, y).mean(-1)  # noqa: E731
+                aux_def_loss = wmean(bce(z_ten, opp_can_win.any(-1).astype(F32))
+                                     + bce(z_deal, opp_can_win.any(1).astype(F32)))
+                total = total + args.aux_def_coef * aux_def_loss
+            if use_aux_hand:
+                ph = aux_hand_apply_v2(cp__['aux_hand'], x)
+                aux_hand_loss = wmean(jnp.square(ph - sp[:, PC_OPP_HAND:PC_OPP_HAND + 3 * 34]).mean(-1))
+                total = total + args.aux_hand_coef * aux_hand_loss
+            aux = {'pg': pg, 'ent': ent, 'call_ent': call_ent, 'vpub_loss': vpub_loss, 'vpriv_loss': vpriv_loss,
+                   'aux_def_loss': aux_def_loss, 'aux_hand_loss': aux_hand_loss,
+                   'approx_kl': wmean((ratio - 1.0) - lr_),
+                   'clipfrac': wmean((jnp.abs(ratio - 1.0) > args.clip_eps).astype(F32))}
+            return total * scale, aux
+
+        (_, aux), (ga, gc) = jax.value_and_grad(loss_fn, has_aux=True)((ap_, cp_), ls_['scale'])
+        inv = 1.0 / ls_['scale']
+        ga = jax.tree_util.tree_map(lambda g: g * inv, ga)
+        gc = jax.tree_util.tree_map(lambda g: g * inv, gc)
+        finite = jnp.all(jnp.array([jnp.all(jnp.isfinite(g)) for g in jax.tree_util.tree_leaves((ga, gc))]))
+        ua, aos_n = opt_a.update(ga, aos_, ap_)
+        if use_adaptive_kl:
+            ua = jax.tree_util.tree_map(lambda u: u * lr_scale, ua)
+        ap_n = optax.apply_updates(ap_, ua)
+        uc, cos_n = opt_c.update(gc, cos_, cp_)
+        cp_n = optax.apply_updates(cp_, uc)
+        sel = lambda n, o: jax.tree_util.tree_map(lambda x, y: jnp.where(finite, x, y), n, o)  # noqa: E731
+        good = jnp.where(finite, ls_['good'] + 1, 0)
+        grow = good >= args.loss_scale_window
+        scale = jnp.where(finite, jnp.where(grow, ls_['scale'] * 2.0, ls_['scale']), ls_['scale'] * 0.5)
+        ls_n = {'scale': jnp.clip(scale, 1.0, 2.0 ** 16), 'good': jnp.where(grow, 0, good)}
+        aux['finite'] = finite.astype(F32)
+        return sel(ap_n, ap_), sel(cp_n, cp_), sel(aos_n, aos_), sel(cos_n, cos_), ls_n, aux
+
+    def update(ap, cp, aos, cos, ls, traj, v4_last, key, ent_c, call_ent_c, lr_scale=jnp.float32(1.0)):
+        flat, adv_f, ret_f, w_f, perms, mkeys, nstats = _prep_update(traj, v4_last, key)
+        ep_auxs = []
+        halted = False
+        for ep in range(args.ppo_epochs):
+            mb_auxs = []
+            for m in range(n_mb):
+                ap, cp, aos, cos, ls, aux = _mb_step_jit(
+                    ap, cp, aos, cos, ls, flat, adv_f, ret_f, w_f, perms[ep, m], mkeys[ep, m],
+                    ent_c, call_ent_c, lr_scale)
+                mb_auxs.append(aux)
+            ep_aux = {k: jnp.mean(jnp.stack([a[k] for a in mb_auxs])) for k in mb_auxs[0]}
+            ep_auxs.append(ep_aux)
+            if args.target_kl > 0 and float(ep_aux['approx_kl']) > args.target_kl:
+                halted = True
+                break
+        stats = {k: jnp.mean(jnp.stack([a[k] for a in ep_auxs])) for k in ep_auxs[0]}
+        stats['epochs_run'] = jnp.float32(len(ep_auxs))
+        stats['kl_halted'] = jnp.float32(1.0 if halted else 0.0)
+        stats.update(nstats)
+        stats['loss_scale'] = ls['scale']
+        return ap, cp, aos, cos, ls, stats
+
+    def init_carry(k):
+        k1, k2, k3 = jax.random.split(k, 3)
+        keys = jax.random.split(k1, B)
+        lseat = jax.random.randint(k2, (B,), 0, NP)
+        if use_dup:
+            keys = keys[dup_src_B]
+            lseat = jnp.where(opp_env, dup_seat, lseat)
+        st = init_single_ctx_v(
+            keys, jnp.full((B, NP), 250, jnp.int32), jnp.zeros((B,), jnp.int32),
+            jnp.zeros((B,), jnp.int32), jnp.zeros((B,), jnp.int32))
+        return st, ctx_v(st), lseat, sample_anchor(k3)
+
+    return {
+        'collect': jax.jit(collect, donate_argnums=(8,)),
+        'update': update,
+        'side_run': jax.jit(side_run, donate_argnums=(1,)),
+        'grp_train': jax.jit(grp_train),
+        'grp_val_r2': jax.jit(grp_val_r2),
+        'grp_ema': jax.jit(grp_ema_update),
+        'init_side': jax.jit(init_side),
+        'init_carry': jax.jit(init_carry),
+        'sample_contexts': jax.jit(sample_contexts, static_argnums=(2,)),  # diagnostics / tests
+        'make_pool': jax.jit(make_pool),
+        'opt_a': opt_a, 'opt_c': opt_c, 'grp_opt': grp_opt, 'env': env_single,
+        'B_opp': B_opp, 'B_self': B_self, 'use_anchor': use_anchor, 'use_dup': use_dup,
+    }
+
+
+# ======================================================================================
+# Duplicate evaluation (phase2c protocol + telemetry) with the obs bundle
+# ======================================================================================
+def build_eval(args):
+    import mahjax
+    from mahjax.common.action import Action
+    from mahjax_ppo_v1 import encode_obs, forward_network, shanten_greedy_action
+    from phase2_ab_trainer import NP, kyoku_changed, masked_logits
+    from phase2c_arm_bplusplus import TELEMETRY_KEYS
+
+    env_eval = mahjax.make('red_4p', round_mode='half', order_points=[0, 0, 0, 0])
+    obs_v = jax.vmap(obs_bundle, in_axes=(0, None))
+    n_tc, n_gd = OBS_DIMS[args.obs_version]
+
+    def our_apply(ap, o):
+        if getattr(args, 'use_v4_actor', False):
+            from phase3_v4_modules import actor_apply_v4
+            return actor_apply_v4(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+        return actor_apply_v2(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+
+    def make(opp, opp_fn=None):
+        def run(actor_p, opp_p, seed_keys, sc):
+            S = seed_keys.shape[0]
+            Bn = S * NP
+            rep = jnp.repeat(jnp.arange(S), NP)
+            seat = jnp.tile(jnp.arange(NP), S)
+            skeys = seed_keys[rep]
+            st0 = jax.vmap(env_eval.init)(jax.vmap(jax.random.fold_in)(skeys, jnp.zeros((Bn,), jnp.int32)))
+
+            def cond(c):
+                st, _, i, _, _ = c
+                return (i < args.eval_max_steps) & (~jnp.all(st.terminated))
+
+            def body(c):
+                st, kc, i, cnt, flag = c
+                mask = st.legal_action_mask
+                o = obs_v(st, sc)
+                lg, _, _ = our_apply(actor_p, o)
+                ours = jnp.argmax(masked_logits(lg, mask), -1)
+                if opp == 'shanten':
+                    theirs = jax.vmap(shanten_greedy_action)(jax.vmap(env_eval.observe)(st), mask)
+                elif opp == 'v2':
+                    t2, g2 = jax.vmap(encode_obs)(jax.vmap(env_eval.observe)(st))
+                    l2, _ = forward_network(opp_p, t2, g2, mask)
+                    theirs = jnp.argmax(l2, -1)
+                else:
+                    l1, _, _ = opp_fn(opp_p, o)
+                    theirs = jnp.argmax(masked_logits(l1, mask), -1)
+                cpl = st.current_player.astype(jnp.int32)
+                is_me = cpl == seat
+                a = jnp.where(is_me, ours, theirs).astype(jnp.int32)
+                lp = st.round_state.last_player.astype(jnp.int32)
+                ev = jnp.stack([
+                    is_me & ((a == Action.TSUMO) | (a == Action.RON)),
+                    (~is_me) & (a == Action.RON) & (lp == seat),
+                    is_me & (a == Action.RIICHI),
+                    is_me & (a >= Action.PON) & (a <= Action.CHI_R_RED),
+                ], axis=-1) & (~st.terminated)[:, None]
+                cnt = cnt + (ev & ~flag).astype(jnp.int32)
+                flag = flag | ev
+                keys = jax.vmap(jax.random.fold_in)(skeys, kc + 1)
+                st_n = jax.vmap(env_eval.step)(st, a, keys)
+                kch = kyoku_changed(st, st_n)
+                flag = flag & ~kch[:, None]
+                kc = kc + kch.astype(jnp.int32)
+                return st_n, kc, i + 1, cnt, flag
+
+            init = (st0, jnp.zeros((Bn,), jnp.int32), jnp.int32(0),
+                    jnp.zeros((Bn, len(TELEMETRY_KEYS)), jnp.int32), jnp.zeros((Bn, len(TELEMETRY_KEYS)), bool))
+            st, kc, n_steps, cnt, _ = jax.lax.while_loop(cond, body, init)
+            return st.round_state.score, st.terminated, seat, n_steps, kc + 1, cnt
+
+        return jax.jit(run)
+
+    return make
+
+
+# ======================================================================================
+# Main
+# ======================================================================================
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--train-seconds', type=float, default=600.0)
+    ap.add_argument('--eval-seeds', type=int, default=32)
+    ap.add_argument('--eval-every-sec', type=float, default=200.0)
+    ap.add_argument('--eval-max-steps', type=int, default=3000)
+    ap.add_argument('--eval-seed-base', type=int, default=90_000_000)
+    ap.add_argument('--v2-params', type=str, default='/content/v2_ppgae_params.pkl')
+    ap.add_argument('--arm-b-params', type=str, default='', help='Phase 2 Arm B actor pickle (head-to-head)')
+    ap.add_argument('--arm-bplus-params', type=str, default='',
+                    help='previous champion actor pickle (B+ / B++ v1.x / B++ v2; obs + arch auto-detected)')
+    ap.add_argument('--anchor-params', type=str, default='',
+                    help='frozen call-style anchor actor pickle (v1..v4 or attention, any size; auto-detected)')
+    ap.add_argument('--anchor-frac', type=float, default=0.15,
+                    help='probability that a PFSP-half env plays the anchor in its 3 opponent seats (per episode)')
+    ap.add_argument('--out-dir', type=str, default='/content/out')
+    ap.add_argument('--seed', type=int, default=20261203)
+    ap.add_argument('--prng-impl', choices=['rbg', 'threefry2x32', 'unsafe_rbg'], default='rbg')
+    ap.add_argument('--obs-version', choices=sorted(OBS_VERSIONS), default=DEFAULT_OBS_VERSION,
+                    help='tile/glob prefix of the v4 obs fed to OUR actor (river tokens always on); '
+                         'v4 = v3 + 8 open-yaku / dora glob dims')
+    ap.add_argument('--disable-sym18', action='store_true')
+    ap.add_argument('--disable-pfsp', action='store_true')
+    ap.add_argument('--disable-bucket-adv-norm', action='store_true')
+    ap.add_argument('--bucket-min-samples', type=int, default=16)
+    ap.add_argument('--pool-size', type=int, default=6)
+    ap.add_argument('--snap-every', type=int, default=15)
+    ap.add_argument('--pfsp-frac', type=float, default=0.5)
+    ap.add_argument('--pfsp-temp', type=float, default=0.1)
+    ap.add_argument('--pfsp-ema', type=float, default=0.2)
+    ap.add_argument('--d-model', type=int, default=128)
+    ap.add_argument('--n-blocks', type=int, default=6)
+    ap.add_argument('--hidden', type=int, default=256)
+    ap.add_argument('--attn-heads', type=int, default=ATTN_HEADS)
+    ap.add_argument('--attn-dk', type=int, default=ATTN_DK)
+    ap.add_argument('--num-envs', type=int, default=512)
+    ap.add_argument('--rollout-len', type=int, default=64)
+    ap.add_argument('--ppo-epochs', type=int, default=2)
+    ap.add_argument('--minibatch-size', type=int, default=2048)
+    ap.add_argument('--lr', type=float, default=3e-4)
+    ap.add_argument('--lr-decay-steps', type=int, default=20000)
+    ap.add_argument('--critic-lr', type=float, default=3e-4)
+    ap.add_argument('--max-grad-norm', type=float, default=0.5)
+    ap.add_argument('--ent-coef', type=float, default=0.01)
+    ap.add_argument('--call-ent-coef', type=float, default=0.03,
+                    help='Extra entropy bonus on call-bucket nodes to prevent call->0%% collapse')
+    ap.add_argument('--vf-coef', type=float, default=0.5)
+    ap.add_argument('--vpub-aux-coef', type=float, default=0.25)
+    ap.add_argument('--clip-eps', type=float, default=0.2)
+    ap.add_argument('--aux-def-coef', type=float, default=0.2)
+    ap.add_argument('--aux-hand-coef', type=float, default=0.1)
+    ap.add_argument('--target-kl', type=float, default=0.025)
+    ap.add_argument('--gamma-single', type=float, default=1.0)
+    ap.add_argument('--gae-lambda', type=float, default=0.95)
+    ap.add_argument('--loss-scale-init', type=float, default=2.0 ** 12)
+    ap.add_argument('--loss-scale-window', type=int, default=500)
+    ap.add_argument('--reset-pool-mult', type=int, default=3)
+    ap.add_argument('--side-envs', type=int, default=256)
+    ap.add_argument('--side-steps', type=int, default=64)
+    ap.add_argument('--grp-buffer-games', type=int, default=4096)
+    ap.add_argument('--grp-warmup-games', type=int, default=256)
+    ap.add_argument('--grp-steps', type=int, default=16)
+    ap.add_argument('--grp-batch', type=int, default=2048)
+    ap.add_argument('--grp-lr', type=float, default=1e-3)
+    ap.add_argument('--grp-ema', type=float, default=0.99)
+    ap.add_argument('--pass-init-bias', type=float, default=1.2, help='v1.2 value')
+    ap.add_argument('--riichi-init-bias', type=float, default=0.8, help='v1.2 value')
+    ap.add_argument('--log-every', type=int, default=5)
+    # ---- Phase 3 continuation / variance reduction ----
+    ap.add_argument('--resume-dir', type=str, default='',
+                    help='dir with actor/critic/grp[/grp_target]_params_Bplusplus_v2.pkl to continue from (init biases '
+                         'are NOT re-applied; optimizers restart with a fresh schedule, e.g. --lr 1.5e-4)')
+    ap.add_argument('--save-every-sec', type=float, default=900.0,
+                    help='periodically overwrite the 4 latest checkpoint pickles in --out-dir (0 = only at the end)')
+    ap.add_argument('--late-game-frac', type=float, default=0.35,
+                    help=f'prob. a reset context is drawn from stored contexts with round >= {LATE_ROUND} '
+                         '(South-3 / All-Last / West); 0 = original uniform sampling')
+    ap.add_argument('--duplicate-train', dest='duplicate_train', action='store_true', default=True,
+                    help='4-seat-rotated paired-deal rollouts in the PFSP half (default ON; B_opp %% 4 == 0)')
+    ap.add_argument('--disable-duplicate-train', dest='duplicate_train', action='store_false')
+    # ---- Phase 3 v4 (P0 training hygiene + P1 structural upgrades, all opt-in) ----
+    ap.add_argument('--use-v4-actor', action='store_true',
+                    help='integrate public-only aux_def (tenpai+dealin) into actor_params with stop_grad residual gates')
+    ap.add_argument('--use-tile-critic', action='store_true',
+                    help='exact 18x-invariant tile-structured privileged critic aligning actor x with sp_tile')
+    ap.add_argument('--def-anchor-frac', type=float, default=0.0,
+                    help='prob. a PFSP-half env plays the pure-JAX zero-base betaori defensive anchor')
+    ap.add_argument('--self-def-frac', type=float, default=0.0,
+                    help='prob. a PFSP-half env plays PFSP snapshot + aux_def risk decoding (Opus #4, zero-base)')
+    ap.add_argument('--self-def-alpha', type=float, default=80.0,
+                    help='risk penalty alpha for --self-def-frac self-derived defensive opponents')
+    ap.add_argument('--bucket-sd-floor-global', action='store_true',
+                    help='floor per-bucket advantage std by global std (prevents rare call/riichi noise amplification)')
+    ap.add_argument('--ent-coef-end', type=float, default=-1.0,
+                    help='linearly anneal ent_coef to this value by train_seconds (<0 = constant)')
+    ap.add_argument('--call-ent-coef-end', type=float, default=-1.0,
+                    help='linearly anneal call_ent_coef to this value by train_seconds (<0 = constant)')
+    ap.add_argument('--adaptive-kl-target', type=float, default=0.0,
+                    help='if >0, dynamically adjust actor LR to keep approx_kl near this target (e.g. 0.01)')
+    # ---- Step 2: Training-Time CRN Branching Auxiliary Loss (opt-in, pure zero-base) ----
+    ap.add_argument('--crn-every', type=int, default=0,
+                    help='if >0, run CRN branching auxiliary update every N PPO iterations (0=OFF)')
+    ap.add_argument('--crn-n', type=int, default=16, help='number of states per CRN branch type (Riichi, Call)')
+    ap.add_argument('--crn-k', type=int, default=16, help='number of CRN unseen-wall rollouts per state')
+    ap.add_argument('--crn-tau', type=float, default=0.05, help='temperature for sigmoid(A_crn / tau) soft BCE target')
+    ap.add_argument('--crn-coef', type=float, default=0.5, help='weight for Riichi vs Dama CRN BCE loss')
+    ap.add_argument('--crn-call-coef', type=float, default=0.5, help='weight for Call vs Pass CRN BCE loss')
+    args = ap.parse_args(argv)
+    assert 0.0 <= args.late_game_frac <= 1.0 and args.save_every_sec >= 0.0
+    assert (args.num_envs * args.rollout_len) % args.minibatch_size == 0
+    assert 0.0 <= args.pfsp_frac < 1.0 and args.pool_size >= 1 and args.snap_every >= 1
+    assert 0.0 <= args.grp_ema < 1.0 and 0.0 <= args.anchor_frac + args.def_anchor_frac + args.self_def_frac <= 1.0
+    args.anchor_fn = None  # set by main() once the anchor checkpoint is loaded
+    return args
+
+
+def load_actor_checkpoint(path, label):
+    """-> (params, policy_fn, description) or (None, None, None)."""
+    from phase2b_arm_bplus import _load_pickle_tree
+    if not path:
+        return None, None, None
+    if not Path(path).exists():
+        print(f'{TAG} WARNING: {label} params {path} not found -> skipped', flush=True)
+        return None, None, None
+    p = _load_pickle_tree(path)
+    fn, desc = policy_fn_for(p)
+    print(f'{TAG} {label} params loaded ({desc})', flush=True)
+    return p, fn, desc
+
+
+def load_resume_tree(path, ref, label):
+    """Load a pickled param tree and match it EXACTLY (structure + shapes) to the freshly initialised `ref`,
+    casting every leaf to the reference dtype."""
+    with open(path, 'rb') as f:
+        raw = pickle.load(f)
+    ref_def, got_def = jax.tree_util.tree_structure(ref), jax.tree_util.tree_structure(raw)
+    assert ref_def == got_def, f'{label}: tree structure mismatch\n  expected {ref_def}\n  got      {got_def}'
+    ref_l, got_l = jax.tree_util.tree_leaves(ref), jax.tree_util.tree_leaves(raw)
+    for i, (r, g) in enumerate(zip(ref_l, got_l)):
+        assert tuple(np.shape(g)) == tuple(r.shape), f'{label}: leaf {i} shape {np.shape(g)} != expected {r.shape}'
+    leaves = [jnp.asarray(np.asarray(g), dtype=r.dtype) for r, g in zip(ref_l, got_l)]
+    return jax.tree_util.tree_unflatten(ref_def, leaves)
+
+
+def save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t):
+    """Atomically (tmp + rename) overwrite the 4 latest checkpoint pickles."""
+    import os
+    from phase2_ab_trainer import _np_tree
+    for name, tree in zip(CKPT_FILES, (actor_p, critic_p, grp_p, grp_t)):
+        tmp = out_dir / (name + '.tmp')
+        with tmp.open('wb') as f:
+            pickle.dump(_np_tree(tree), f)
+        os.replace(tmp, out_dir / name)
+
+
+def main():
+    import mahjax
+    from phase2_ab_trainer import _copy_tree, _f, _np_tree, init_critic, init_grp, summarize_duplicate
+    from phase2b_arm_bplus import SnapshotPool, _load_pickle_tree
+    from phase2c_arm_bplusplus import BUCKET_NAMES, TELEMETRY_KEYS, summarize_telemetry
+
+    args = parse_args()
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f'{TAG} devices={jax.devices()} jax={jax.__version__} mahjax={getattr(mahjax, "__version__", "?")}', flush=True)
+
+    n_tc, n_gd = OBS_DIMS[args.obs_version]
+    sc = load_shanten_cache_flat()  # the v4 bundle is always computed (other versions are its prefixes)
+    armb_p, armb_fn, armb_desc = load_actor_checkpoint(args.arm_b_params, 'Arm B')
+    champ_p, champ_fn, champ_desc = load_actor_checkpoint(args.arm_bplus_params, 'previous champion')
+    anc_p, anc_fn, anc_desc = load_actor_checkpoint(args.anchor_params, 'anchor')
+    args.anchor_fn = anc_fn
+    print(f'{TAG} args={json.dumps({k: v for k, v in vars(args).items() if k != "anchor_fn"})}', flush=True)
+
+    fns = build(args)
+    make_eval = build_eval(args)
+    print(f'{TAG} rollout split: {fns["B_self"]} latest-vs-latest + {fns["B_opp"]} learner-vs-snapshot envs; '
+          f'anchor={"ON" if fns["use_anchor"] else "OFF"} ({anc_desc}, frac={args.anchor_frac}); '
+          f'duplicate_train={"ON (" + str(fns["B_opp"] // 4) + " paired 4-seat groups)" if fns["use_dup"] else "OFF"} '
+          f'late_game_frac={args.late_game_frac} save_every_sec={args.save_every_sec}', flush=True)
+    anc_arg = anc_p if fns['use_anchor'] else jnp.zeros((), F32)
+
+    from phase3_v4_modules import init_actor_v4, init_tile_critic
+    env_key = jax.random.PRNGKey(args.seed)
+    pol_key = jax.random.key(args.seed + 1, impl=args.prng_impl)
+    env_key, k_a, k_c, k_g, k_side, k_car = jax.random.split(env_key, 6)
+    if args.use_v4_actor:
+        actor_p = init_actor_v4(k_a, n_tc, n_gd, args.d_model, args.n_blocks, args.hidden, args.attn_heads, args.attn_dk)
+    else:
+        actor_p = init_actor_v2(k_a, n_tc, n_gd, args.d_model, args.n_blocks, args.hidden, args.attn_heads, args.attn_dk)
+    if args.use_tile_critic:
+        critic_p = init_tile_critic(k_c, args.hidden, args.d_model)
+    else:
+        critic_p = init_critic(k_c, args.hidden)
+    if args.aux_def_coef > 0.0 and not args.use_v4_actor:
+        critic_p['aux_def'] = init_aux_def_v2(jax.random.fold_in(k_c, 1), args.hidden, args.d_model)
+    if args.aux_hand_coef > 0.0:
+        critic_p['aux_hand'] = init_aux_hand_v2(jax.random.fold_in(k_c, 2), args.d_model)
+    grp_p = init_grp(k_g)
+    grp_t_resume = None
+    resume_info = None
+    if args.resume_dir:
+        rd = Path(args.resume_dir)
+        actor_p = load_resume_tree(rd / CKPT_FILES[0], actor_p, 'actor')  # NO init-bias override on resume
+        critic_p = load_resume_tree(rd / CKPT_FILES[1], critic_p, 'critic')
+        grp_p = load_resume_tree(rd / CKPT_FILES[2], grp_p, 'grp')
+        has_t = (rd / CKPT_FILES[3]).exists()
+        grp_t_resume = load_resume_tree(rd / CKPT_FILES[3], grp_p, 'grp_target') if has_t else _copy_tree(grp_p)
+        from mahjax.common.action import Action
+        pb = np.asarray(actor_p['pi']['b'])
+        resume_info = {'dir': str(rd), 'grp_target_file': has_t,
+                       'pi_b_pass': float(pb[int(Action.PASS) - NON_TILE_ACTION_START]),
+                       'pi_b_riichi': float(pb[int(Action.RIICHI) - NON_TILE_ACTION_START])}
+        print(f'{TAG} RESUMED from {rd}: actor/critic/grp loaded, grp_target '
+              f'{"loaded" if has_t else "MISSING -> copy of grp"}; init biases NOT applied '
+              f'(pi.b PASS={resume_info["pi_b_pass"]:+.4f} RIICHI={resume_info["pi_b_riichi"]:+.4f}); '
+              f'fresh optimizers (lr={args.lr})', flush=True)
+    else:
+        actor_p = set_init_bias_v2(actor_p, args.pass_init_bias, args.riichi_init_bias)
+    aos = fns['opt_a'].init(actor_p)
+    cos = fns['opt_c'].init(critic_p)
+    gos = fns['grp_opt'].init(grp_p)
+    ls = {'scale': jnp.asarray(args.loss_scale_init, jnp.float32), 'good': jnp.zeros((), jnp.int32)}
+    n_actor = count_params(actor_p)
+    n_critic = count_params(critic_p)
+    print(f'{TAG} actor(v2 attn, obs {args.obs_version}) arch={infer_arch_v2(actor_p)} params={n_actor:,} '
+          f'critic(priv)+aux params={n_critic:,}', flush=True)
+
+    side = fns['init_side'](k_side)
+    carry = (*fns['init_carry'](k_car), env_key, pol_key)
+
+    v2_p = _load_pickle_tree(args.v2_params) if Path(args.v2_params).exists() else None
+    if v2_p is None:
+        print(f'{TAG} WARNING: {args.v2_params} not found -> v2_ppgae duplicate eval skipped', flush=True)
+    eval_keys = jax.vmap(jax.random.PRNGKey)(jnp.arange(args.eval_seeds) + args.eval_seed_base)
+    pool = SnapshotPool(args.pool_size, args.pfsp_temp, args.pfsp_ema, np.random.default_rng(args.seed + 6))
+    if args.resume_dir and not args.disable_pfsp:
+        pool.add(actor_p, 0)  # PFSP opponent diversity active from iteration 1 of a continuation run
+    live_true, live_false = jnp.asarray(True), jnp.asarray(False)
+    ema = float(args.grp_ema)
+
+    t_c = time.perf_counter()
+    wk = jax.random.PRNGKey(7)
+    wpk = jax.random.key(8, impl=args.prng_impl)
+    s_tmp, _, _ = fns['side_run'](actor_p, _copy_tree(side), wk, wpk, sc)
+    jax.block_until_ready(fns['grp_train'](grp_p, gos, s_tmp, wk))
+    jax.block_until_ready(fns['grp_val_r2'](grp_p, s_tmp, wk))
+    jax.block_until_ready(fns['grp_ema'](grp_p, grp_p, jnp.float32(ema)))
+    del s_tmp
+    carry_w = (*fns['init_carry'](wk), jax.random.PRNGKey(9), jax.random.key(10, impl=args.prng_impl))
+    c_tmp, traj, v4, _ = fns['collect'](actor_p, critic_p, grp_p, side, actor_p, live_false, anc_arg, sc, carry_w)
+    out_tmp = fns['update'](_copy_tree(actor_p), _copy_tree(critic_p), _copy_tree(aos), _copy_tree(cos),
+                            _copy_tree(ls), traj, v4, wk, jnp.float32(args.ent_coef), jnp.float32(args.call_ent_coef),
+                            jnp.float32(1.0))
+    jax.block_until_ready(out_tmp)
+    crn_step_fn = None
+    if args.crn_every > 0:
+        from crn_branch_module import make_crn_aux_step
+        crn_step_fn = make_crn_aux_step(
+            fns['env'], fns['opt_a'], n_crn=args.crn_n, K=args.crn_k,
+            crn_tau=args.crn_tau, crn_coef=args.crn_coef, crn_call_coef=args.crn_call_coef)
+        crn_tmp = crn_step_fn(_copy_tree(actor_p), _copy_tree(aos), grp_p, sc, c_tmp[0], wk, jnp.float32(1.0))
+        jax.block_until_ready(crn_tmp)
+        del crn_tmp
+        print(f'{TAG} CRN aux enabled: every={args.crn_every} n={args.crn_n} K={args.crn_k} '
+              f'tau={args.crn_tau} coef_r={args.crn_coef} coef_c={args.crn_call_coef}', flush=True)
+    del c_tmp, traj, v4, out_tmp
+    compile_sec = time.perf_counter() - t_c
+    print(f'{TAG} JIT warm-up (excluded from budget): {compile_sec:.1f}s', flush=True)
+
+    opps = [('shanten', {}, make_eval('shanten'))]
+    if v2_p is not None:
+        opps.append(('v2', v2_p, make_eval('v2')))
+    if armb_p is not None:
+        opps.append(('armb', armb_p, make_eval('actor', armb_fn)))
+    if champ_p is not None:
+        opps.append(('bplus', champ_p, make_eval('actor', champ_fn)))
+    if anc_p is not None:
+        opps.append(('anchor', anc_p, make_eval('actor', anc_fn)))
+
+    def run_eval(label, train_sec, grp_p, grp_t):
+        t_e = time.perf_counter()
+        res = {'label': label, 'train_sec': round(train_sec, 1)}
+        for name, op, fn in opps:
+            scs, tm, seat, nst, kyoku, cnt = fn(actor_p, op, eval_keys, sc)
+            res[f'vs_{name}'] = summarize_duplicate(scs, tm, seat, args.eval_seeds)
+            res[f'vs_{name}']['max_steps_used'] = int(nst)
+            res[f'vs_{name}']['telemetry'] = summarize_telemetry(kyoku, cnt)
+        r2, nval = fns['grp_val_r2'](grp_p, side, jax.random.PRNGKey(12345))
+        r2t, _ = fns['grp_val_r2'](grp_t, side, jax.random.PRNGKey(12345))
+        res['grp_val_r2'], res['grp_target_val_r2'], res['grp_val_samples'] = _f(r2), _f(r2t), int(nval)
+        res['eval_sec'] = round(time.perf_counter() - t_e, 1)
+        msg = ' | '.join(
+            f"vs_{o}: rank {res[f'vs_{o}']['mean_rank']['mean']:.3f} "
+            f"[{res[f'vs_{o}']['mean_rank']['ci95_low']:.3f},{res[f'vs_{o}']['mean_rank']['ci95_high']:.3f}] "
+            f"pt {res[f'vs_{o}']['tenhou_pt']['mean']:+.1f} "
+            f"win {res[f'vs_{o}']['telemetry']['win_rate']:.3f} dealin {res[f'vs_{o}']['telemetry']['deal_in_rate']:.3f} "
+            f"riichi {res[f'vs_{o}']['telemetry']['riichi_rate']:.3f} call {res[f'vs_{o}']['telemetry']['call_rate']:.3f}"
+            for o, _, _ in opps)
+        print(f'{TAG} >>> EVAL[{label}] t_train={train_sec:.0f}s {msg} grp_r2={res["grp_val_r2"]:.3f} '
+              f'grp_t_r2={res["grp_target_val_r2"]:.3f} ({res["eval_sec"]}s)', flush=True)
+        return res
+
+    history, evals_log = [], []
+    train_sec, it = 0.0, 0
+    tot = {'decisions': 0, 'learner_decisions': 0, 'episodes': 0, 'side_hanchans': 0, 'snapshots': 0,
+           'anchor_eps': 0, 'anchor_r_sum': 0.0, 'late_resets': 0, 'late_ctx_frac_sum': 0.0, 'ckpt_saves': 0}
+    last_save = time.perf_counter()
+    next_eval = args.eval_every_sec
+    side_env_key = jax.random.PRNGKey(args.seed + 2)
+    side_pol_key = jax.random.key(args.seed + 3, impl=args.prng_impl)
+    g_key = jax.random.PRNGKey(args.seed + 4)
+    u_key = jax.random.PRNGKey(args.seed + 5)
+
+    t0 = time.perf_counter()
+    while int(side['count']) < args.grp_warmup_games and train_sec + (time.perf_counter() - t0) < args.train_seconds:
+        side, side_env_key, side_pol_key = fns['side_run'](actor_p, side, side_env_key, side_pol_key, sc)
+        g_key, gk = jax.random.split(g_key)
+        grp_p, gos, _ = fns['grp_train'](grp_p, gos, side, gk)
+        jax.block_until_ready(grp_p)
+    train_sec += time.perf_counter() - t0
+    grp_t = _copy_tree(grp_p) if grp_t_resume is None else grp_t_resume
+    r2w, _ = fns['grp_val_r2'](grp_p, side, jax.random.PRNGKey(12345))
+    print(f'{TAG} GRP warm-up: {int(side["count"])} hanchans in {train_sec:.1f}s (budgeted) val_r2={float(r2w):.3f}',
+          flush=True)
+
+    cur_lr = float(args.lr)
+    while train_sec < args.train_seconds:
+        t0 = time.perf_counter()
+        prog = min(1.0, max(0.0, train_sec / max(args.train_seconds, 1.0)))
+        ent_c = args.ent_coef if args.ent_coef_end < 0 else (args.ent_coef + prog * (args.ent_coef_end - args.ent_coef))
+        call_ent_c = args.call_ent_coef if args.call_ent_coef_end < 0 else (
+            args.call_ent_coef + prog * (args.call_ent_coef_end - args.call_ent_coef))
+        lr_scale = jnp.float32(cur_lr / max(args.lr, 1e-12)) if args.adaptive_kl_target > 0.0 else jnp.float32(1.0)
+        side, side_env_key, side_pol_key = fns['side_run'](actor_p, side, side_env_key, side_pol_key, sc)
+        g_key, gk = jax.random.split(g_key)
+        grp_p, gos, gl = fns['grp_train'](grp_p, gos, side, gk)
+        grp_t = fns['grp_ema'](grp_t, grp_p, jnp.float32(ema)) if ema > 0.0 else grp_p
+        oi = None if args.disable_pfsp else pool.sample()
+        opp_p, live = (actor_p, live_true) if oi is None else (pool.items[oi]['params'], live_false)
+        carry, traj, v4, cstats = fns['collect'](actor_p, critic_p, grp_t, side, opp_p, live, anc_arg, sc, carry)
+        u_key, uk = jax.random.split(u_key)
+        actor_p, critic_p, aos, cos, ls, ustats = fns['update'](
+            actor_p, critic_p, aos, cos, ls, traj, v4, uk, jnp.float32(ent_c), jnp.float32(call_ent_c), lr_scale)
+        jax.block_until_ready(actor_p)
+        if args.adaptive_kl_target > 0.0:
+            kl_val = float(ustats['approx_kl'])
+            if kl_val > 1.5 * args.adaptive_kl_target:
+                cur_lr = max(5e-5, cur_lr / 1.15)
+            elif kl_val < 0.5 * args.adaptive_kl_target:
+                cur_lr = min(6e-4, cur_lr * 1.15)
+        pool.record(oi, float(cstats['opp_r_sum']), int(cstats['opp_eps']))
+        it += 1
+        if crn_step_fn is not None and (it % args.crn_every == 0):
+            u_key, ck = jax.random.split(u_key)
+            actor_p, aos, crn_st = crn_step_fn(actor_p, aos, grp_t, sc, carry[0], ck, lr_scale)
+            jax.block_until_ready(actor_p)
+            if it % args.log_every == 0 or it == args.crn_every:
+                print(f'{TAG} [CRN] it={it} loss_r={float(crn_st["crn_loss_r"]):.4f} '
+                      f'loss_c={float(crn_st["crn_loss_c"]):.4f} '
+                      f'n_r={int(crn_st["crn_n_r"])} n_c={int(crn_st["crn_n_c"])} '
+                      f'dama_tgt={float(crn_st["crn_dama_tgt"]):.2f} call_tgt={float(crn_st["crn_call_tgt"]):.2f} '
+                      f'p_riichi={float(crn_st["crn_p_riichi"]):.2f} p_call={float(crn_st["crn_p_call"]):.2f} '
+                      f'fin={int(crn_st["crn_finite"])}', flush=True)
+        if not args.disable_pfsp and it % args.snap_every == 0:
+            pool.add(actor_p, it)
+            tot['snapshots'] += 1
+        train_sec += time.perf_counter() - t0
+        tot['decisions'] += args.num_envs * args.rollout_len
+        tot['learner_decisions'] += int(round(float(cstats['learner_frac']) * args.num_envs * args.rollout_len))
+        tot['episodes'] += int(cstats['episodes'])
+        tot['side_hanchans'] = int(side['count'])
+        tot['anchor_eps'] += int(cstats['anchor_eps'])
+        tot['anchor_r_sum'] += float(cstats['anchor_r_sum'])
+        tot['late_resets'] += int(cstats['late_resets'])
+        tot['late_ctx_frac_sum'] += float(cstats['late_ctx_frac'])
+        if it % args.log_every == 0 or it == 1:
+            row = {'iter': it, 'train_sec': round(train_sec, 1), **tot,
+                   **{k: _f(v) for k, v in ustats.items()}, **{k: _f(v) for k, v in cstats.items()},
+                   'anchor_r_mean': round(tot['anchor_r_sum'] / max(tot['anchor_eps'], 1), 5),
+                   'late_reset_frac_cum': round(tot['late_resets'] / max(tot['episodes'], 1), 4),
+                   'grp_ce': _f(gl), 'opp_snapshot_it': None if oi is None else pool.items[oi]['it']}
+            history.append(row)
+            bk = ' '.join(f'{nm[:4]}={row.get(f"bkt_{nm}_frac", float("nan")):.2f}' for nm in BUCKET_NAMES)
+            print(f'{TAG} it={it} t={train_sec:.0f}s dec={tot["decisions"]:,} ({tot["decisions"] / train_sec:,.0f}/s) '
+                  f'ep={tot["episodes"]:,} side_h={tot["side_hanchans"]:,} pg={row["pg"]:+.4f} ent={row["ent"]:.3f} '
+                  f'kl={row["approx_kl"]:.4f} ep_run={row["epochs_run"]:.0f} aux_def={row["aux_def_loss"]:.4f} '
+                  f'aux_hand={row["aux_hand_loss"]:.4f} vpub={row["vpub_loss"]:.4f} vpriv={row["vpriv_loss"]:.4f} '
+                  f'grp_ce={row["grp_ce"]:.4f} bkt[{bk}] lrn={row["learner_frac"]:.2f} '
+                  f'anc_lrn={row["anchor_learner_frac"]:.2f} anc_eps={tot["anchor_eps"]} anc_r={row["anchor_r_mean"]:+.3f} '
+                  f'opp={row["opp_snapshot_it"]} pool={len(pool.items)} ls={row["loss_scale"]:.0f} '
+                  f'late_pool={row["late_ctx_frac"]:.2f} late_rst={row["late_reset_frac_cum"]:.2f}', flush=True)
+        if train_sec >= next_eval and train_sec < args.train_seconds:
+            evals_log.append(run_eval(f'it{it}', train_sec, grp_p, grp_t))
+            next_eval += args.eval_every_sec
+        if args.save_every_sec > 0 and time.perf_counter() - last_save >= args.save_every_sec:
+            save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t)
+            last_save = time.perf_counter()
+            tot['ckpt_saves'] += 1
+            print(f'{TAG} [CKPT] it={it} t_train={train_sec:.0f}s latest checkpoint saved -> {out_dir}', flush=True)
+
+    final = run_eval('final', train_sec, grp_p, grp_t)
+    evals_log.append(final)
+
+    save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t)
+    late_summary = {'late_round_min': LATE_ROUND, 'late_game_frac': args.late_game_frac,
+                    'late_ctx_frac_pool_mean': round(tot['late_ctx_frac_sum'] / max(it, 1), 4),
+                    'late_reset_frac': round(tot['late_resets'] / max(tot['episodes'], 1), 4)}
+    print(f'{TAG} late-game contexts: {late_summary}', flush=True)
+    report = {
+        'arm': 'B++v2', 'arm_name': ARM_NAME, 'args': {k: v for k, v in vars(args).items() if k != 'anchor_fn'},
+        'features': {
+            'obs_version': args.obs_version, 'tile_channels': n_tc, 'glob_dim': n_gd,
+            'actor_arch': infer_arch_v2(actor_p),
+            'river_attn': {'tokens': RIVER_TOKENS, 'tok_dim': RIVER_TOK_DIM, 'heads': args.attn_heads,
+                           'd_k': args.attn_dk, 'rel_ids': NUM_REL_IDS, 'equivariant_actor': True},
+            'traj_tile_storage': 'float16', 'traj_tok_storage': 'float16 feat / int8 tile id / bool valid',
+            'sym18': not args.disable_sym18, 'pfsp': not args.disable_pfsp,
+            'anchor': {'enabled': bool(fns['use_anchor']), 'path': args.anchor_params, 'kind': anc_desc,
+                       'frac': args.anchor_frac, 'episodes': tot['anchor_eps'],
+                       'learner_r_mean': round(tot['anchor_r_sum'] / max(tot['anchor_eps'], 1), 5)},
+            'bucket_adv_norm': not args.disable_bucket_adv_norm, 'bucket_min_samples': args.bucket_min_samples,
+            'grp_ema': ema, 'grp_reward_source': 'ema_target' if ema > 0.0 else 'online',
+            'aux_def_coef': float(args.aux_def_coef), 'aux_hand_coef': float(args.aux_hand_coef),
+            'aux_heads_in_actor_params': False,
+            'init_bias': {'pass': args.pass_init_bias, 'riichi': args.riichi_init_bias},
+            'eval_opponents': [o for o, _, _ in opps], 'arm_b_obs': armb_desc, 'champion_obs': champ_desc,
+            'telemetry': list(TELEMETRY_KEYS) + ['per kyoku, learner seat, max 1 count / kyoku / type'],
+            'B_self': fns['B_self'], 'B_opp': fns['B_opp'],
+            'duplicate_train': {'enabled': bool(fns['use_dup']), 'groups': fns['B_opp'] // 4 if fns['use_dup'] else 0},
+            'late_game': late_summary,
+            'resume': resume_info, 'save_every_sec': args.save_every_sec,
+        },
+        'jax_version': jax.__version__,
+        'jax_devices': [str(d) for d in jax.devices()],
+        'jax_device_kinds': [getattr(d, 'device_kind', str(d)) for d in jax.devices()],
+        'actor_params': n_actor, 'critic_priv_aux_params': n_critic,
+        'compile_sec_excluded': round(compile_sec, 1), 'train_sec_used': round(train_sec, 1),
+        'iterations': it, 'totals': tot, 'snapshot_pool': pool.summary(),
+        'final': final, 'eval_checkpoints': evals_log, 'history': history,
+    }
+    (out_dir / 'phase2d_arm_bplusplus_v2_report.json').write_text(json.dumps(report, indent=2))
+    print(f'{TAG} DONE -> {out_dir}/phase2d_arm_bplusplus_v2_report.json', flush=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -48,3 +48,7 @@ The best entrypoints for reviewing any headline claim are [RESULTS](RESULTS.md),
 ## December 2 extension
 
 The new `colab_mahjax_v1/` source and selected numerical reports, `research_os/` source and mock tests, and the Dec 2 research summary come from the current private working tree. Local absolute launcher paths were made relative. Mahjax 0.3.3 is an external dependency (upstream Apache-2.0); no vendor tree is included. Original private weights, full logs, frozen real specs and cloud receipts remain excluded. The November documents above retain their original cutoff. Current results and TPU research plans are in [MAHJAX_RESEARCH_20261202.md](MAHJAX_RESEARCH_20261202.md).
+
+## December 3 extension
+
+Selected B++ training/diagnostic/evaluation sources and sanitized numerical results are added. Machine-local paths were replaced with portable paths or placeholders; per-game records and wall-seed lists were omitted. The TPU benchmark workload was extracted without its cloud account configuration or provisioning wrapper. TPU performance values are transcribed from the internal December 3 progress report, not independently rerun. The December 2 reports are historical. See [December 3 findings](MAHJAX_RESEARCH_20261203.md).

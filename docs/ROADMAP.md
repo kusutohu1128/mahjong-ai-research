@@ -1,5 +1,7 @@
 # Current status and research decision roadmap
 
+> Historical snapshot / 過去の記録。最新状況: [2026-12-03](MAHJAX_RESEARCH_20261203.md).
+
 **Cutoff:** 2026-11-17. The last primary source reviewed for this publication is the critical past/present/future assessment dated Nov 17.
 
 ## Current research state

@@ -4,11 +4,38 @@
 
 An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play from random initialization, variance reduction and reproducible evaluation.
 
-**Research update: 2026-12-02 (JST).** The current JAX/Mahjax experiments show substantial improvement against a fixed shanten-based rule policy. We have **not** yet established superiority over the frozen Mortal V4 benchmark on independent holdouts, nor verified TPU performance.
+**Research update: 2026-12-03 (JST).** From-scratch JAX self-play now reaches mean rank 2.83 in a 100-game development comparison against three frozen Mortal V4 opponents. The larger 400-game evaluation of a continued checkpoint scored 2.93. We have **not** established superiority over Mortal. A TPU v5e-1 simulation benchmark was also completed; the current simulator is substantially faster on T4 for the tested workload.
 
-日本語: [最新の研究概要](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
+日本語: [最新の研究概要](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
 
-## Latest experimental evidence
+## December 3: external-engine evaluation
+
+| Self-play policy / evaluation | Games | Mean rank | 95% cluster bootstrap interval | Tenhou-style points/game |
+| --- | ---: | ---: | --- | ---: |
+| B++ v1.2, 10 min | 100 | 3.33 | [3.17, 3.49] | -68.85 |
+| B++ v2.1, 45 min | 100 | 3.15 | [2.95, 3.34] | -50.85 |
+| B++ v3, 45 min (L4), 2.21M actor | 100 | 2.87 | [2.66, 3.07] | -31.05 |
+| B++ v5, 45 min (RTX 3080 Ti), 2.22M actor | 100 | 2.84 | [2.57, 3.10] | -27.90 |
+| B++ v5, same checkpoint + risk adjustment (alpha=60) | 100 | 2.83 | [2.60, 3.06] | -24.75 |
+| B++ v5, additional 3 h + risk adjustment | 400 | 2.93 | [2.8425, 3.0175] | -33.75 |
+
+One challenger versus three frozen Mortal V4 policies in the external libriichi simulator, with four-seat rotations per wall seed. Repeated development seeds and inference-parameter sweeps are **not** independent sealed holdouts. The 400-game run overlaps the 100-game seed set. Risk-adjusted and unadjusted policies are distinguished. Longer training did not establish improvement against Mortal.
+
+The latest 90-minute CRN continuation of v5 recorded **584,916 round episodes** and mean rank **1.8047** against the frozen early PPO policy (128 games). Its external evaluation was not yet available at the publication cutoff. Do not interpret round counts as complete half-games.
+
+## TPU versus GPU: measured hardware limitation
+
+| Accelerator | Batch | Decision steps/s |
+| --- | ---: | ---: |
+| Tesla T4 | 1,024 | 25,699 |
+| Cloud TPU v5e-1 | 1,024 | 3,087 |
+| Cloud TPU v5e-1 | 2,048 | 2,679 |
+
+The TPU figures are transcribed from the December 3 internal progress report; the original TPU JSON is not available in this snapshot. This is a particular simulator workload, not a universal TPU/GPU ranking. The current integer table lookups and branch-heavy environment are a likely bottleneck. Future TPU work should focus on profiling, batching, and decoupling environment simulation from dense learner updates. No TPU speedup is claimed.
+
+Full numerical reports: [December 3 evidence](colab_mahjax_v1/results/20261203/) · [Japanese/English research update](docs/MAHJAX_RESEARCH_20261203.md).
+
+## December 2: initial experimental evidence
 
 | Experiment | Observed result |
 | --- | --- |
@@ -46,7 +73,7 @@ All arms used approximately 600 s of measured training time, excluding compilati
 
 | Path | Purpose |
 | --- | --- |
-| [colab_mahjax_v1/](colab_mahjax_v1/) | JAX simulation features, PPO, Phase 1 diagnostic, Phase 2 A/B/C and B+ trainers, selected launchers |
+| [colab_mahjax_v1/](colab_mahjax_v1/) | JAX simulation features, PPO, Phase 1 diagnostic, Phase 2 A/B/C, B+, B++ trainers, river attention, CRN, external evaluation and selected launchers |
 | [colab_mahjax_v1/results/](colab_mahjax_v1/results/) | Saved numerical reports from completed experiments |
 | [research_os/](research_os/) | Frozen experiment DAG, verdict rules, INVALID vs FAIL separation and mock tests |
 | [docs/MAHJAX_RESEARCH_20261202.md](docs/MAHJAX_RESEARCH_20261202.md) | Current findings, limitations and proposed TPU roadmap |
@@ -69,7 +96,7 @@ See [JAX track notes](colab_mahjax_v1/README.md) for training commands and missi
 
 ## Cloud TPU research plan
 
-A proposed six-month program would begin with compatibility and throughput benchmarking, move to matched-compute multi-seed ablations, scale only verified methods, and finish with unseen-seed evaluation and public technical reports. BF16 and TPU-specific XLA performance need to be tested rather than assumed. See the [research plan](docs/MAHJAX_RESEARCH_20261202.md).
+A proposed six-month program would begin with compatibility and throughput benchmarking, move to matched-compute multi-seed ablations, scale only verified methods, and finish with unseen-seed evaluation and public technical reports. BF16 and TPU-specific XLA performance need to be tested rather than assumed. The December 3 benchmark changes the priority: evaluate decoupled accelerator learning rather than assuming TPU-native simulation is faster. See the [updated research plan](docs/MAHJAX_RESEARCH_20261203.md).
 
 ## Research integrity and publication
 
