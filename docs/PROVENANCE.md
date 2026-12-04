@@ -52,3 +52,7 @@ The new `colab_mahjax_v1/` source and selected numerical reports, `research_os/`
 ## December 3 extension
 
 Selected B++ training/diagnostic/evaluation sources and sanitized numerical results are added. Machine-local paths were replaced with portable paths or placeholders; per-game records and wall-seed lists were omitted. The TPU benchmark workload was extracted without its cloud account configuration or provisioning wrapper. TPU performance values are transcribed from the internal December 3 progress report, not independently rerun. The December 2 reports are historical. See [December 3 findings](MAHJAX_RESEARCH_20261203.md).
+
+## December 4 extension
+
+Updated B++ trainer/launcher/v4 module sources, the new Soft-MoE module (`phase3_moe_modules.py`), pure-JAX 4,096-game internal ladder evaluator (`eval_ladder_mahjax.py`), foundation test script (`test_step2_foundation.py`), and sanitized numerical reports under `colab_mahjax_v1/results/20261204/` are added. Machine-local paths are replaced with `<WORKSPACE>` or portable relative paths, and per-game records and wall-seed lists are omitted from external evaluation JSONs. Earlier December 2 and December 3 summaries remain as historical snapshots. See [December 4 findings](MAHJAX_RESEARCH_20261204.md).

@@ -1,6 +1,6 @@
 # 最新研究概要 / Latest research update (2026-12-02 JST)
 
-> Historical snapshot / 過去の記録。最新状況: [2026-12-03](MAHJAX_RESEARCH_20261203.md).
+> Historical snapshot / 過去の記録。最新状況: [2026-12-04](MAHJAX_RESEARCH_20261204.md).
 
 ## 研究目的
 

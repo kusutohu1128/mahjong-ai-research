@@ -1,5 +1,7 @@
 # 2026-12-03 研究進捗 / Research update
 
+> Historical snapshot / 過去の記録。最新状況: [2026-12-04](MAHJAX_RESEARCH_20261204.md).
+
 ## 現在地
 
 人間牌譜や既存AIの模倣を使わないJAX自己対戦系統を継続。凍結Mortal V4は外部評価の比較対象として使用する。過去のMortal初期化研究とは別系統。最新のB++ v5は約222万パラメータ、42牌特徴、60大域特徴、公開河イベント96個のCross-Attention、18種対称性、過去モデル対戦、局単位GRP、学習時特権Criticを備える。

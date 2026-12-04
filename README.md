@@ -4,9 +4,33 @@
 
 An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play from random initialization, variance reduction and reproducible evaluation.
 
-**Research update: 2026-12-03 (JST).** From-scratch JAX self-play now reaches mean rank 2.83 in a 100-game development comparison against three frozen Mortal V4 opponents. On matched 400-game evaluations, the 90-minute CRN continuation improved mean rank from 2.93 to 2.845; the paired interval still includes zero. We have **not** established superiority over Mortal. A TPU v5e-1 simulation benchmark was also completed; the current simulator is substantially faster on T4 for the tested workload.
+**Research update: 2026-12-04 (JST).** On a separate 400-game external libriichi holdout (`seed_start=2000000`) against three frozen Mortal V4 opponents, the self-generated diverse-pool policy (`step5_pool`) reaches mean rank **2.7975** without inference-time risk adjustment (`alpha=0`) and **2.7900** with risk adjustment (`alpha=60`, -21.15 Tenhou pt/game, 13.15% deal-in rate, 28.18% call rate). On a 4,096-game pure-JAX Duplicate internal ladder, `step5_pool` significantly beat the preceding 2-hour CRN checkpoint (`2.4540`, `p=0.0036`); however, the paired 400-game holdout differences against `crnv2_2h` still include zero, and we have **not** established superiority over Mortal (reference 2.50).
 
-日本語: [最新の研究概要](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
+日本語: [最新の研究概要 (12/04)](docs/MAHJAX_RESEARCH_20261204.md) · [12月3日の研究](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
+
+## December 4: holdout external evaluation and 4,096-game ladder
+
+### Unseen holdout (`seed_start=2000000`, 100 wall seeds × 4 seats = 400 games vs 3× Mortal V4)
+
+| Self-play policy | Inference | Mean rank | 95% cluster bootstrap interval | Tenhou-style pt/game | Win / Deal-in / Call |
+| --- | --- | ---: | --- | ---: | ---: |
+| B++ v5, CRN v2 2 h (`crnv2_2h`) | `alpha=0` | 2.8250 | [2.7200, 2.9300] | -24.08 | 16.98% / 15.75% / 19.82% |
+| B++ v5, CRN v2 2 h (`crnv2_2h`) | `alpha=60` | 2.8325 | [2.7325, 2.9300] | -22.39 | 16.93% / 14.14% / 20.56% |
+| `step5_pool`, 45 min | `alpha=0` | **2.7975** | [2.7050, 2.8900] | -23.74 | 17.83% / 14.01% / 27.82% |
+| `step5_pool`, 45 min | `alpha=60` | **2.7900** | [2.6925, 2.8900] | **-21.15** | 17.77% / 13.15% / 28.18% |
+
+On the matched 100 holdout blocks, `step5_pool − crnv2_2h` was -0.0275 (`alpha=0`, exploratory 95% bootstrap CI [-0.1600, +0.1000]) and -0.0425 (`alpha=60`, CI [-0.1700, +0.0850]); neither excludes zero. All 400-game holdout runs recorded zero fallbacks and zero hand/target tracker mismatches (`step5_pool` `alpha=60` per-decision p99: 4.033 ms; batch max including initial JIT: 2576.788 ms).
+
+### Pure-JAX Duplicate internal ladder (1,024 wall seeds × 4 seats = 4,096 games, `alpha=0`)
+
+| Matchup (1 challenger vs 3 baseline) | Mean rank | 95% bootstrap CI | Tenhou pt/game | `p` (vs 2.5) |
+| --- | ---: | --- | ---: | ---: |
+| `crnv2_2h` vs `v5` initial 45 min | **2.3859** | [2.3536, 2.4179] | +8.28 | 0.0000 |
+| `step4_treat` vs `step4_ctrl` | **2.3672** | [2.3341, 2.3997] | +8.78 | 0.0000 |
+| `step5_pool` vs `crnv2_2h` | **2.4540** | [2.4235, 2.4849] | +4.09 | 0.0036 |
+| `step6_pool_fcall25` vs `step5_pool` | 2.4800 | [2.4479, 2.5115] | +0.67 | 0.2050 |
+
+A 3.64M-parameter 4-expert Soft-MoE prototype (`v6-MoE`, L4 60 min) was also evaluated on the 400-game development set (`seed_start=1000000`), recording mean rank 2.8550 (`alpha=60`, average winning hand 7,961 pt, per-decision p99 6.003 ms). Full numerical reports: [December 4 evidence](colab_mahjax_v1/results/20261204/) · [Japanese/English research update](docs/MAHJAX_RESEARCH_20261204.md).
 
 ## December 3: external-engine evaluation
 

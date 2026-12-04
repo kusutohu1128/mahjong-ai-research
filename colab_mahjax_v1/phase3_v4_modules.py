@@ -81,7 +81,10 @@ def init_actor_v4(key, n_tc=42, n_gd=52, d_model=192, n_blocks=8, hidden=384,
 
 def actor_trunk_v4(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid):
     """-> logits (B,87), V_pub (B,), h (B,H), x (B,34,D), z_ten (B,3), z_deal (B,34).
-    100% public-only and strictly 18x-equivariant."""
+    100% public-only and strictly 18x-equivariant. Auto-dispatches v6 Soft-MoE."""
+    if 'moe_router' in p:
+        from phase3_moe_modules import actor_trunk_v6_moe
+        return actor_trunk_v6_moe(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid)[:6]
     a = river_attention(p['river_attn'], tile_feat, tok_feat, tok_tile_id, tok_valid)
     xin = jnp.concatenate([tile_feat.astype(F32), a], axis=-1)
     x = _tile_conv(p['stem'], xin) + _dense16(p['glob_in'], glob_feat)[:, None, :]

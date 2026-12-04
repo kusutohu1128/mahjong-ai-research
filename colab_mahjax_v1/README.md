@@ -29,3 +29,7 @@ Reports in `results/` are copied from recorded experiments, with nonportable fun
 The latest source includes B++ trainers, public river attention, v3/v4/v5 observation features, CRN branching, diagnostic scripts and the independent-engine evaluator. See [December 3 research](../docs/MAHJAX_RESEARCH_20261203.md). The evaluator requires a separately obtained compatible Mortal implementation, libriichi build and checkpoint, plus locally generated actor weights. No third-party weights or binaries are distributed. The current source is not a pinned historical source snapshot for every report.
 
 The standalone `bench_tpu_workload.py` contains only the workload extracted from the recorded TPU benchmark driver; it does not allocate VMs. Run it only in an appropriately provisioned environment. The original account-specific provisioning script and raw TPU report are not distributed. The new reports remove private paths, per-game records and wall-seed lists; aggregate and block-level metrics are retained where present.
+
+## December 4 extension
+
+Adds `phase3_moe_modules.py` (4-expert Soft-MoE actor upgrade), `eval_ladder_mahjax.py` (4,096-game pure-JAX Duplicate internal ladder), `test_step2_foundation.py`, trainer updates for controlled adaptive-KL/pool experiments, and sanitized reports under `results/20261204/` including 400-game unseen holdout external evaluations (`seed_start=2000000`) and 4,096-game ladder results. See [December 4 research](../docs/MAHJAX_RESEARCH_20261204.md).

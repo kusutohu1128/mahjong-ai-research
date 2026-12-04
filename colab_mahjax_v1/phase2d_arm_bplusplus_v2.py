@@ -67,6 +67,10 @@ from fast_mahjax import (  # noqa: E402
     FAST_TILE_CHANNELS_V5,
     FAST_GLOB_DIM,
     FAST_GLOB_DIM_V2,
+    GC_BAD_WAIT,
+    GC_CALL_CONFIRMS_YAKU,
+    GC_HAS_NONRIICHI_YAKU,
+    GC_OWN_DORA,
     NUM_REL_IDS,
     NUM_SYM18,
     PC_OPP_CAN_WIN,
@@ -150,10 +154,14 @@ def infer_arch_v2(params) -> dict:
     ra = params['river_attn']
     heads = int(ra['rel_bias'].shape[0])
     n_tc, n_gd = attn_obs_dims_of(params)
-    return {'obs_version': OBS_BY_DIMS.get((n_tc, n_gd), '?'), 'tile_channels': n_tc, 'glob_dim': n_gd,
-            'd_model': int(params['stem']['w'].shape[1]), 'n_blocks': len(params['blocks']),
+    nb = len(params['blocks']) + (len(params['moe_experts']['blocks']) if 'moe_experts' in params else 0)
+    arch = {'obs_version': OBS_BY_DIMS.get((n_tc, n_gd), '?'), 'tile_channels': n_tc, 'glob_dim': n_gd,
+            'd_model': int(params['stem']['w'].shape[1]), 'n_blocks': nb,
             'hidden': int(params['fc']['w'].shape[1]), 'attn_heads': heads,
             'attn_dk': int(ra['q']['w'].shape[1]) // heads}
+    if 'moe_experts' in params:
+        arch['moe_experts'] = int(params['moe_experts']['pi']['b'].shape[0])
+    return arch
 
 
 def count_params(tree) -> int:
@@ -301,9 +309,15 @@ def policy_fn_for(params):
     Non-attention checkpoints (v1/v2/v3) get PREFIX slices of the v4 features (bit-identical to their own obs)."""
     if is_attn_params(params):
         n_tc, n_gd = attn_obs_dims_of(params)
-        fn = lambda p, o: actor_apply_v2(p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
+        from phase3_v4_modules import actor_apply_v4, is_v4_actor_params
+        if is_v4_actor_params(params):
+            fn = lambda p, o: actor_apply_v4(p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
+            tag = 'attn-v6-moe' if 'moe_router' in params else 'attn-v4'
+        else:
+            fn = lambda p, o: actor_apply_v2(p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
+            tag = 'attn'
         arch = infer_arch_v2(params)
-        return fn, (f'attn-{arch["obs_version"]} d{arch["d_model"]}x{arch["n_blocks"]} h{arch["hidden"]} '
+        return fn, (f'{tag}-{arch["obs_version"]} d{arch["d_model"]}x{arch["n_blocks"]} h{arch["hidden"]} '
                     f'H{arch["attn_heads"]}x{arch["attn_dk"]} {count_params(params):,}p')
     dims = obs_dims_of(params)
     assert dims in OBS_BY_DIMS, f'unexpected checkpoint obs dims {dims}'
@@ -339,6 +353,22 @@ def build(args):
     self_def_alpha = float(getattr(args, 'self_def_alpha', 80.0))
     use_self_def = use_v4_actor and B_opp > 0 and self_def_frac > 0.0
     use_anchor = args.anchor_fn is not None and B_opp > 0 and args.anchor_frac > 0.0
+    self_sel_riichi_frac = float(getattr(args, 'self_sel_riichi_frac', 0.0))
+    use_self_sel_riichi = (args.obs_version == 'v5') and B_opp > 0 and self_sel_riichi_frac > 0.0
+    self_yaku_call_frac = float(getattr(args, 'self_yaku_call_frac', 0.0))
+    self_yaku_call_boost = float(getattr(args, 'self_yaku_call_boost', 2.0))
+    self_yaku_call_min_dora = float(getattr(args, 'self_yaku_call_min_dora', 0.0))
+    use_self_yaku_call = (args.obs_version == 'v5') and B_opp > 0 and self_yaku_call_frac > 0.0
+    use_any_anc_mode = use_anchor or use_def_anchor or use_self_def or use_self_sel_riichi or use_self_yaku_call
+    fix_boundary_ood = bool(getattr(args, 'fix_boundary_ood', False))
+    force_yaku_call_frac = float(getattr(args, 'force_yaku_call_frac', 0.0))
+    use_force_yaku_call = B_self > 0 and force_yaku_call_frac > 0.0
+    if use_force_yaku_call:
+        assert args.obs_version == 'v5', '--force-yaku-call-frac requires --obs-version v5 (GC_CALL_CONFIRMS_YAKU)'
+    from mahjax.common.action import Action
+    _call_mask_87 = jnp.zeros((NUM_ACTIONS,), dtype=bool).at[int(Action.PON):int(Action.CHI_R_RED) + 1].set(True)
+    _a_pass = int(Action.PASS)
+    _a_riichi = int(Action.RIICHI)
     anchor_fn = args.anchor_fn
     n_tc, n_gd = OBS_DIMS[args.obs_version]
     gamma, lam = args.gamma_single, args.gae_lambda
@@ -514,6 +544,11 @@ def build(args):
         return 1.0 - sse / jnp.maximum(sst, 1e-8), w.sum()
 
     def values_all_seats(ap, cp, st, sc):
+        if fix_boundary_ood:
+            p_end = st.current_player.astype(jnp.int32)
+            _, _, h, x, _, _ = our_trunk_full(ap, obs_v(st, sc))
+            v_end = eval_critic(cp, h, x, priv_v(st))
+            return jax.nn.one_hot(p_end, NP, dtype=F32) * v_end[:, None]
         vs = []
         for p in range(NP):
             stp = jax.vmap(observe_as, in_axes=(0, None))(st, p)
@@ -522,11 +557,18 @@ def build(args):
         return jnp.stack(vs, axis=1)
 
     def _anc_codes(u, mask_opp):
-        # 0 = PFSP, 1 = call-style anchor, 2 = rule-based defensive anchor, 3 = self-derived aux_def risk opponent
+        # 0 = PFSP, 1 = call-style anchor, 2 = rule-based defensive anchor, 3 = self-derived aux_def risk opponent,
+        # 4 = selective-riichi (dama on bad-wait yaku), 5 = yaku-confirmed call boost opponent
         f1 = args.anchor_frac if use_anchor else 0.0
         f2 = def_anchor_frac if use_def_anchor else 0.0
         f3 = self_def_frac if use_self_def else 0.0
-        code = jnp.where(u < f1, 1, jnp.where(u < f1 + f2, 2, jnp.where(u < f1 + f2 + f3, 3, 0))).astype(jnp.int32)
+        f4 = self_sel_riichi_frac if use_self_sel_riichi else 0.0
+        f5 = self_yaku_call_frac if use_self_yaku_call else 0.0
+        c1, c2, c3, c4, c5 = f1, f1 + f2, f1 + f2 + f3, f1 + f2 + f3 + f4, f1 + f2 + f3 + f4 + f5
+        code = jnp.where(
+            u < c1, 1,
+            jnp.where(u < c2, 2, jnp.where(u < c3, 3, jnp.where(u < c4, 4, jnp.where(u < c5, 5, 0))))
+        ).astype(jnp.int32)
         return jnp.where(mask_opp, code, 0)
 
     def make_pool(side, env_key):
@@ -538,14 +580,14 @@ def build(args):
         if use_dup:
             m = dup_map(n)
             keys, sc_, rnd, hb, ky = keys[m], sc_[m], rnd[m], hb[m], ky[m]
-            if use_anchor or use_def_anchor or use_self_def:
+            if use_any_anc_mode:
                 ka = jax.random.fold_in(kp, 1)
                 pool_anc = _anc_codes(jax.random.uniform(ka, (n,))[m], jnp.tile(opp_env, pool_mult))
         pool = init_single_ctx_v(keys, sc_, rnd, hb, ky)
         return pool, ctx_v(pool), pool_anc, env_key
 
     def sample_anchor(key):
-        if not (use_anchor or use_def_anchor or use_self_def):
+        if not use_any_anc_mode:
             return jnp.zeros((B,), jnp.int32)
         u = jax.random.uniform(key, (B,))
         if use_dup:
@@ -558,6 +600,7 @@ def build(args):
         pool_late = pool_ctx[:, 4] >= LATE_ROUND
         uses = jnp.zeros((B,), jnp.int32)
         ar = jnp.arange(B)
+        is_self_env = ar < B_self
 
         def body(c, _):
             st, ctxb, lseat, anc, uses, ek, pk = c
@@ -569,11 +612,25 @@ def build(args):
             lg, _, h, x, _, _ = our_trunk_full(ap, o)
             ml = masked_logits(lg, mask)
             a = jax.random.categorical(k_act, ml)
+            # Telemetry & optional forced yaku-call exploration (in B_self only, GAE-cut at step t0)
+            call_m = mask & _call_mask_87[None, :]
+            can_call = (~st.terminated) & mask[:, _a_pass] & call_m.any(-1)
+            yaku_ok = can_call & (o[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) if args.obs_version == 'v5' else jnp.zeros((B,), bool)
+            vol_yaku_call = yaku_ok & (a != _a_pass)
+            forced = jnp.zeros((B,), bool)
+            if use_force_yaku_call:
+                k_fc_u, k_fc_a = jax.random.split(jax.random.fold_in(k_act, 77))
+                do_force = is_self_env & yaku_ok & (jax.random.uniform(k_fc_u, (B,)) < force_yaku_call_frac)
+                fcall_mask = jnp.where(call_m.any(-1, keepdims=True), call_m, mask)
+                a_fcall = jax.random.categorical(k_fc_a, masked_logits(lg, fcall_mask))
+                a = jnp.where(do_force, a_fcall, a)
+                forced = do_force
             learner = jnp.ones((B,), bool)
             if B_opp > 0:
                 o_opp = jax.tree_util.tree_map(lambda z: z[B_self:], o)
                 lg_o, _, _, _, zt_o, zd_o = our_trunk_full(opp_p, o_opp)
                 anc_o = anc[B_self:]
+                mask_opp_cur = mask[B_self:]
                 if use_self_def and zd_o is not None:
                     # Self-derived defensive opponent (Opus #4): PFSP snapshot + aux_def risk penalty on non-tenpai
                     p_ten_o = jax.nn.sigmoid(zt_o)
@@ -587,18 +644,32 @@ def build(args):
                     ld34_o = jnp.where(ld_o >= 34, (ld_o - 34) * 9 + 4, jnp.clip(ld_o, 0, 33))
                     p_ld_o = p_deal_o[jnp.arange(B_opp), ld34_o] * (ld_o >= 0).astype(F32)
                     lg_o = lg_o.at[:, 72].add(-aw_o * p_ld_o)  # Action.TSUMOGIRI == 72
-                a_o = jax.random.categorical(k_opp, masked_logits(lg_o, mask[B_self:]))
+                if use_self_sel_riichi:
+                    # Zero-base selective-riichi decode variant: dama on bad-wait yaku tenpai
+                    suppress_r = (anc_o == 4) & (o_opp[1][:, GC_BAD_WAIT] > 0.5) & (o_opp[1][:, GC_HAS_NONRIICHI_YAKU] > 0.5)
+                    has_non_r = mask_opp_cur.at[:, _a_riichi].set(False).any(-1)
+                    lg_o = lg_o.at[:, _a_riichi].set(jnp.where(suppress_r & has_non_r, -1e9, lg_o[:, _a_riichi]))
+                if use_self_yaku_call:
+                    # Zero-base yaku-confirmed (+ optional dora>=min_dora) call boost decode variant
+                    tgt_raw = st.round_state.target[B_self:].astype(jnp.int32)
+                    post_dora = (jnp.round(o_opp[1][:, GC_OWN_DORA] * 8.0)
+                                 + (o_opp[0][:, :, 17] * o_opp[0][:, :, 3]).sum(-1)
+                                 + (tgt_raw >= 34).astype(F32))
+                    dora_ok = post_dora >= jnp.float32(self_yaku_call_min_dora - 0.01)
+                    boost_c = ((anc_o == 5) & (o_opp[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) & dora_ok).astype(F32) * self_yaku_call_boost
+                    lg_o = lg_o + boost_c[:, None] * _call_mask_87.astype(F32)[None, :]
+                a_o = jax.random.categorical(k_opp, masked_logits(lg_o, mask_opp_cur))
                 is_seat = cpl[B_self:] == lseat[B_self:]
                 is_l = opp_live | is_seat
                 if use_anchor:
                     lg_a, _, _ = anchor_fn(anc_p, o_opp)
-                    a_a = jax.random.categorical(k_an, masked_logits(lg_a, mask[B_self:]))
+                    a_a = jax.random.categorical(k_an, masked_logits(lg_a, mask_opp_cur))
                     a_o = jnp.where(anc_o == 1, a_a, a_o)
                 if use_def_anchor:
-                    lg_d = defensive_shanten_logits(o_opp[0], o_opp[1], mask[B_self:])
-                    a_d = jnp.argmax(masked_logits(lg_d, mask[B_self:]), axis=-1)
+                    lg_d = defensive_shanten_logits(o_opp[0], o_opp[1], mask_opp_cur)
+                    a_d = jnp.argmax(masked_logits(lg_d, mask_opp_cur), axis=-1)
                     a_o = jnp.where(anc_o == 2, a_d, a_o)
-                if use_anchor or use_def_anchor or use_self_def:
+                if use_any_anc_mode:
                     is_l = jnp.where(anc_o > 0, is_seat, is_l)
                 a = a.at[B_self:].set(jnp.where(is_l, a[B_self:], a_o))
                 learner = learner.at[B_self:].set(is_l)
@@ -606,7 +677,7 @@ def build(args):
             sp = priv_v(st)
             tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok': o[2].astype(F16), 'tid': o[3].astype(jnp.int8),
                   'tv': o[4] > 0.5, 'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
-                  'val': eval_critic(cp, h, x, sp), 'lrn': learner}
+                  'val': eval_critic(cp, h, x, sp), 'lrn': learner, 'forced': forced}
             st_n, _ = step_train(st, a, jax.random.split(k_step, B))
             done = st_n.terminated
             r4 = phi_after_v(gtp, st_n) - grp_value_v(gtp, ctxb)
@@ -620,6 +691,8 @@ def build(args):
             tr['anc_r'] = jnp.where(av, r4[ar, lseat], 0.0).astype(F32)
             tr['anc_done'] = av
             tr['anc_dec'] = is_any_anc & learner
+            tr['yaku_opps'] = yaku_ok & learner
+            tr['yaku_vol_calls'] = vol_yaku_call & learner
             pidx = ar + B * (uses % pool_mult)
             st_o = tree_where(done, tree_take(pool, pidx), st_n)
             ctxb = jnp.where(done[:, None], pool_ctx[pidx], ctxb)
@@ -637,32 +710,48 @@ def build(args):
         c, traj = jax.lax.scan(body, (st, ctxb, lseat, anc, uses, env_key, pol_key), None, length=T)
         st, ctxb, lseat, anc, _, env_key, pol_key = c
         v4_last = values_all_seats(ap, cp, st, sc)
+        traj['end_cp'] = st.current_player.astype(jnp.int32)
+        yop = traj['yaku_opps'].astype(F32).sum()
         stats = {'episodes': traj['done'].sum(), 'learner_frac': traj['lrn'].astype(F32).mean(),
+                 'forced_calls': traj['forced'].astype(F32).sum(),
+                 'yaku_call_opps': yop,
+                 'yaku_call_vol_rate': traj['yaku_vol_calls'].astype(F32).sum() / jnp.maximum(yop, 1.0),
                  'late_ctx_frac': pool_late.astype(F32).mean(), 'late_resets': traj['late_rst'].sum(),
                  'opp_r_sum': traj['opp_r'].sum(), 'opp_eps': traj['opp_done'].sum(),
                  'anchor_r_sum': traj['anc_r'].sum(), 'anchor_eps': traj['anc_done'].sum(),
                  'anchor_learner_frac': traj['anc_dec'].astype(F32).sum() / jnp.maximum(traj['lrn'].sum(), 1)}
-        for k in ('opp_r', 'opp_done', 'anc_r', 'anc_done', 'anc_dec', 'late_rst'):
+        for k in ('opp_r', 'opp_done', 'anc_r', 'anc_done', 'anc_dec', 'late_rst', 'yaku_opps', 'yaku_vol_calls'):
             del traj[k]
         return (st, ctxb, lseat, anc, env_key, pol_key), traj, v4_last, stats
 
     def per_player_gae(traj, v4_last):
+        forced_t = traj['forced'] if 'forced' in traj else jnp.zeros_like(traj['done'])
+        if fix_boundary_ood and 'end_cp' in traj:
+            vnext_init = jax.nn.one_hot(traj['end_cp'], NP, dtype=jnp.bool_)
+        else:
+            vnext_init = jnp.ones((B, NP), dtype=jnp.bool_)
+
         def body(c, inp):
-            nv4, ar4, g4 = c
-            r4, v, d, p = inp
+            nv4, ar4, g4, vnext = c
+            r4, v, d, p, frc = inp
             nt = (1.0 - d.astype(F32))[:, None]
             nv4, g4 = nv4 * nt, g4 * nt
             ar4 = ar4 * nt + r4
+            vnext = jnp.where(d[:, None], True, vnext)
             oh = jax.nn.one_hot(p, NP, dtype=F32)
-            delta = (ar4 * oh).sum(-1) + gamma * (nv4 * oh).sum(-1) - v
-            ng = delta + gamma * lam * (g4 * oh).sum(-1)
             sel = oh > 0.5
+            has_valid = jnp.any(vnext & sel, axis=-1)
+            keep = has_valid & (~frc)
+            delta = (ar4 * oh).sum(-1) + gamma * (nv4 * oh).sum(-1) - v
+            ng_raw = delta + gamma * lam * (g4 * oh).sum(-1)
+            ng = jnp.where(keep, ng_raw, jnp.zeros_like(ng_raw))
             return (jnp.where(sel, v[:, None], nv4), jnp.where(sel, 0.0, ar4),
-                    jnp.where(sel, ng[:, None], g4)), ng
+                    jnp.where(sel, ng[:, None], g4), vnext | sel), (ng, keep)
 
-        init = (v4_last.astype(F32), jnp.zeros((B, NP), F32), jnp.zeros((B, NP), F32))
-        _, adv = jax.lax.scan(body, init, (traj['r4'], traj['val'].astype(F32), traj['done'], traj['cp']), reverse=True)
-        return adv, adv + traj['val'].astype(F32)
+        init = (v4_last.astype(F32), jnp.zeros((B, NP), F32), jnp.zeros((B, NP), F32), vnext_init)
+        _, (adv, keep_mask) = jax.lax.scan(
+            body, init, (traj['r4'], traj['val'].astype(F32), traj['done'], traj['cp'], forced_t), reverse=True)
+        return adv, adv + traj['val'].astype(F32), keep_mask
 
     use_adaptive_kl = float(getattr(args, 'adaptive_kl_target', 0.0)) > 0.0
     if use_adaptive_kl:
@@ -686,10 +775,10 @@ def build(args):
 
     @jax.jit
     def _prep_update(traj, v4_last, key):
-        adv, ret = per_player_gae(traj, v4_last)
+        adv, ret, keep_mask = per_player_gae(traj, v4_last)
         keep = ('tf', 'gf', 'tok', 'tid', 'tv', 'mask', 'a', 'logp', 'sp')
         flat = {k: traj[k].reshape((Ntot,) + traj[k].shape[2:]) for k in keep}
-        w_f = traj['lrn'].reshape(Ntot).astype(F32)
+        w_f = (traj['lrn'] & keep_mask).reshape(Ntot).astype(F32)
         adv_f = adv.reshape(Ntot)
         if use_bucket:
             if use_bucket_floor:
@@ -703,6 +792,7 @@ def build(args):
             sd = jnp.sqrt((w_f * jnp.square(adv_f - mu)).sum() / wsum)
             adv_f = (adv_f - mu) / (sd + 1e-8)
             nstats = {'adv_raw_std': sd}
+        nstats['valid_step_frac'] = keep_mask.astype(F32).mean()
         ret_f = ret.reshape(Ntot)
         ekeys = jax.random.split(key, args.ppo_epochs)
         perms = jax.vmap(lambda k_: jax.random.permutation(k_, Ntot)[: n_mb * mbs].reshape(n_mb, mbs))(ekeys)
@@ -724,8 +814,17 @@ def build(args):
             w = mb['w']
             wn = jnp.maximum(w.sum(), 1.0)
             wmean = lambda x: (w * x).sum() / wn  # noqa: E731
-            lg, vpub, h, x, z_ten_v4, z_deal_v4 = our_trunk_full(
-                ap__, (mb['tf'].astype(F32), mb['gf'], mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32)))
+            moe_bal_loss = jnp.zeros((), F32)
+            if 'moe_router' in ap__:
+                from phase3_moe_modules import actor_trunk_v6_moe, moe_load_balance_loss
+                lg, vpub, h, x, z_ten_v4, z_deal_v4, gate_w = actor_trunk_v6_moe(
+                    ap__, mb['tf'].astype(F32)[..., :n_tc], mb['gf'][..., :n_gd],
+                    mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32))
+                if getattr(args, 'moe_bal_coef', 0.0) > 0.0:
+                    moe_bal_loss = moe_load_balance_loss(gate_w)
+            else:
+                lg, vpub, h, x, z_ten_v4, z_deal_v4 = our_trunk_full(
+                    ap__, (mb['tf'].astype(F32), mb['gf'], mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32)))
             lpa = jax.nn.log_softmax(masked_logits(lg, mb['mask']), -1)
             nlp = jnp.take_along_axis(lpa, mb['a'][:, None], 1)[:, 0]
             ent_per = -jnp.where(mb['mask'], jnp.exp(lpa) * lpa, 0.0).sum(-1)
@@ -739,7 +838,8 @@ def build(args):
             sp = mb['sp'].astype(F32)
             vpriv = eval_critic(cp__, jax.lax.stop_gradient(h), jax.lax.stop_gradient(x), sp)
             vpriv_loss = 0.5 * wmean(jnp.square(vpriv - mb['ret']))
-            total = pg - ent_c * ent - call_ent_c * call_ent + args.vf_coef * vpriv_loss + args.vpub_aux_coef * vpub_loss
+            total = (pg - ent_c * ent - call_ent_c * call_ent + args.vf_coef * vpriv_loss
+                     + args.vpub_aux_coef * vpub_loss + float(getattr(args, 'moe_bal_coef', 0.0)) * moe_bal_loss)
             aux_def_loss = jnp.zeros((), F32)
             aux_hand_loss = jnp.zeros((), F32)
             if use_aux_def:  # s_priv used ONLY as a label
@@ -827,6 +927,8 @@ def build(args):
         'init_carry': jax.jit(init_carry),
         'sample_contexts': jax.jit(sample_contexts, static_argnums=(2,)),  # diagnostics / tests
         'make_pool': jax.jit(make_pool),
+        'per_player_gae': per_player_gae,
+        'values_all_seats': values_all_seats,
         'opt_a': opt_a, 'opt_c': opt_c, 'grp_opt': grp_opt, 'env': env_single,
         'B_opp': B_opp, 'B_self': B_self, 'use_anchor': use_anchor, 'use_dup': use_dup,
     }
@@ -1019,11 +1121,40 @@ def parse_args(argv=None):
     ap.add_argument('--crn-tau', type=float, default=0.05, help='temperature for sigmoid(A_crn / tau) soft BCE target')
     ap.add_argument('--crn-coef', type=float, default=0.5, help='weight for Riichi vs Dama CRN BCE loss')
     ap.add_argument('--crn-call-coef', type=float, default=0.5, help='weight for Call vs Pass CRN BCE loss')
+    # ---- Phase 3 v6: Situation-Routed Soft-MoE (Option 1, opt-in) ----
+    ap.add_argument('--use-v6-moe', action='store_true',
+                    help='enable 4-expert Situation-Routed Soft-MoE top blocks + policy heads (auto-upgrades v4/v5 ckpt)')
+    ap.add_argument('--moe-bal-coef', type=float, default=0.02,
+                    help='Switch-style load balancing loss weight for MoE router')
+    # ---- Phase 3 v5.1 Foundation Fixes & Exploration (opt-in, backward-compatible defaults) ----
+    ap.add_argument('--fix-boundary-ood', action='store_true',
+                    help='eliminate off-turn OOD Critic bootstrap at rollout window end via per-seat GAE cut')
+    ap.add_argument('--force-yaku-call-frac', type=float, default=0.0,
+                    help='in B_self, prob of forcing a policy-sampled call on GC_CALL_CONFIRMS_YAKU nodes (GAE-cut)')
+    ap.add_argument('--side-every', type=int, default=1,
+                    help='run side_run + grp_train + grp_ema every N PPO iterations (1 = every iter)')
+    ap.add_argument('--keep-periodic-ckpts', action='store_true',
+                    help='save distinct ckpt_it<N>_<S>s subdirectories on periodic checkpoint saves')
+    ap.add_argument('--profile-sections', action='store_true',
+                    help='record exact per-section wall times (side/collect/update) via block_until_ready')
+    ap.add_argument('--self-sel-riichi-frac', type=float, default=0.0,
+                    help='prob. a PFSP-half env plays snapshot + dama on bad-wait yaku tenpai (zero-base)')
+    ap.add_argument('--self-yaku-call-frac', type=float, default=0.0,
+                    help='prob. a PFSP-half env plays snapshot + yaku-confirmed call boost (zero-base)')
+    ap.add_argument('--self-yaku-call-boost', type=float, default=2.0,
+                    help='logit boost added to legal calls on GC_CALL_CONFIRMS_YAKU for --self-yaku-call-frac')
+    ap.add_argument('--self-yaku-call-min-dora', type=float, default=0.0,
+                    help='min post-call dora+red count required for --self-yaku-call-frac boost (0 = any yaku call)')
+    ap.add_argument('--adaptive-kl-max-lr', type=float, default=6e-4,
+                    help='upper bound on cur_lr when --adaptive-kl-target > 0 (default 6e-4; set e.g. 2e-4 on resume)')
     args = ap.parse_args(argv)
     assert 0.0 <= args.late_game_frac <= 1.0 and args.save_every_sec >= 0.0
     assert (args.num_envs * args.rollout_len) % args.minibatch_size == 0
     assert 0.0 <= args.pfsp_frac < 1.0 and args.pool_size >= 1 and args.snap_every >= 1
-    assert 0.0 <= args.grp_ema < 1.0 and 0.0 <= args.anchor_frac + args.def_anchor_frac + args.self_def_frac <= 1.0
+    assert args.side_every >= 1 and 0.0 <= args.force_yaku_call_frac <= 1.0
+    tot_anc = (args.anchor_frac + args.def_anchor_frac + args.self_def_frac
+               + args.self_sel_riichi_frac + args.self_yaku_call_frac)
+    assert 0.0 <= args.grp_ema < 1.0 and 0.0 <= tot_anc <= 1.0
     args.anchor_fn = None  # set by main() once the anchor checkpoint is loaded
     return args
 
@@ -1056,15 +1187,22 @@ def load_resume_tree(path, ref, label):
     return jax.tree_util.tree_unflatten(ref_def, leaves)
 
 
-def save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t):
-    """Atomically (tmp + rename) overwrite the 4 latest checkpoint pickles."""
+def save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t, subdir: str = ''):
+    """Atomically (tmp + rename) write the 4 checkpoint pickles (plus optional distinct subdir)."""
     import os
     from phase2_ab_trainer import _np_tree
-    for name, tree in zip(CKPT_FILES, (actor_p, critic_p, grp_p, grp_t)):
-        tmp = out_dir / (name + '.tmp')
-        with tmp.open('wb') as f:
-            pickle.dump(_np_tree(tree), f)
-        os.replace(tmp, out_dir / name)
+    targets = [out_dir]
+    if subdir:
+        sd = out_dir / subdir
+        sd.mkdir(parents=True, exist_ok=True)
+        targets.append(sd)
+    np_trees = [_np_tree(tree) for tree in (actor_p, critic_p, grp_p, grp_t)]
+    for tgt in targets:
+        for name, npt in zip(CKPT_FILES, np_trees):
+            tmp = tgt / (name + '.tmp')
+            with tmp.open('wb') as f:
+                pickle.dump(npt, f)
+            os.replace(tmp, tgt / name)
 
 
 def main():
@@ -1115,13 +1253,25 @@ def main():
     resume_info = None
     if args.resume_dir:
         rd = Path(args.resume_dir)
-        actor_p = load_resume_tree(rd / CKPT_FILES[0], actor_p, 'actor')  # NO init-bias override on resume
+        raw_actor = _load_pickle_tree(rd / CKPT_FILES[0])
+        if args.use_v6_moe:
+            from phase3_moe_modules import is_v6_moe_params, upgrade_v4_to_v6_moe
+            if is_v6_moe_params(raw_actor):
+                actor_p = raw_actor
+                print(f'{TAG} RESUMED existing v6-MoE actor from {rd}', flush=True)
+            else:
+                v4_loaded = load_resume_tree(rd / CKPT_FILES[0], actor_p, 'actor')
+                actor_p = upgrade_v4_to_v6_moe(
+                    v4_loaded, jax.random.fold_in(k_a, 99), n_experts=4, n_expert_blocks=2, perturb_std=1e-3)
+                print(f'{TAG} UPGRADED v4/v5 actor from {rd} -> v6 Soft-MoE (4 experts, zero-loss warm-start)', flush=True)
+        else:
+            actor_p = load_resume_tree(rd / CKPT_FILES[0], actor_p, 'actor')  # NO init-bias override on resume
         critic_p = load_resume_tree(rd / CKPT_FILES[1], critic_p, 'critic')
         grp_p = load_resume_tree(rd / CKPT_FILES[2], grp_p, 'grp')
         has_t = (rd / CKPT_FILES[3]).exists()
         grp_t_resume = load_resume_tree(rd / CKPT_FILES[3], grp_p, 'grp_target') if has_t else _copy_tree(grp_p)
         from mahjax.common.action import Action
-        pb = np.asarray(actor_p['pi']['b'])
+        pb = np.asarray(actor_p['moe_experts']['pi']['b'][0] if 'moe_experts' in actor_p else actor_p['pi']['b'])
         resume_info = {'dir': str(rd), 'grp_target_file': has_t,
                        'pi_b_pass': float(pb[int(Action.PASS) - NON_TILE_ACTION_START]),
                        'pi_b_riichi': float(pb[int(Action.RIICHI) - NON_TILE_ACTION_START])}
@@ -1131,6 +1281,10 @@ def main():
               f'fresh optimizers (lr={args.lr})', flush=True)
     else:
         actor_p = set_init_bias_v2(actor_p, args.pass_init_bias, args.riichi_init_bias)
+        if args.use_v6_moe:
+            from phase3_moe_modules import upgrade_v4_to_v6_moe
+            actor_p = upgrade_v4_to_v6_moe(
+                actor_p, jax.random.fold_in(k_a, 99), n_experts=4, n_expert_blocks=2, perturb_std=1e-2)
     aos = fns['opt_a'].init(actor_p)
     cos = fns['opt_c'].init(critic_p)
     gos = fns['grp_opt'].init(grp_p)
@@ -1229,9 +1383,12 @@ def main():
     t0 = time.perf_counter()
     while int(side['count']) < args.grp_warmup_games and train_sec + (time.perf_counter() - t0) < args.train_seconds:
         side, side_env_key, side_pol_key = fns['side_run'](actor_p, side, side_env_key, side_pol_key, sc)
-        g_key, gk = jax.random.split(g_key)
-        grp_p, gos, _ = fns['grp_train'](grp_p, gos, side, gk)
-        jax.block_until_ready(grp_p)
+        if not (args.resume_dir and args.side_every > 1):
+            g_key, gk = jax.random.split(g_key)
+            grp_p, gos, _ = fns['grp_train'](grp_p, gos, side, gk)
+            jax.block_until_ready(grp_p)
+        else:
+            jax.block_until_ready(side['count'])
     train_sec += time.perf_counter() - t0
     grp_t = _copy_tree(grp_p) if grp_t_resume is None else grp_t_resume
     r2w, _ = fns['grp_val_r2'](grp_p, side, jax.random.PRNGKey(12345))
@@ -1239,6 +1396,7 @@ def main():
           flush=True)
 
     cur_lr = float(args.lr)
+    gl = jnp.float32(float('nan'))
     while train_sec < args.train_seconds:
         t0 = time.perf_counter()
         prog = min(1.0, max(0.0, train_sec / max(args.train_seconds, 1.0)))
@@ -1246,23 +1404,35 @@ def main():
         call_ent_c = args.call_ent_coef if args.call_ent_coef_end < 0 else (
             args.call_ent_coef + prog * (args.call_ent_coef_end - args.call_ent_coef))
         lr_scale = jnp.float32(cur_lr / max(args.lr, 1e-12)) if args.adaptive_kl_target > 0.0 else jnp.float32(1.0)
-        side, side_env_key, side_pol_key = fns['side_run'](actor_p, side, side_env_key, side_pol_key, sc)
-        g_key, gk = jax.random.split(g_key)
-        grp_p, gos, gl = fns['grp_train'](grp_p, gos, side, gk)
-        grp_t = fns['grp_ema'](grp_t, grp_p, jnp.float32(ema)) if ema > 0.0 else grp_p
+        t_s0 = time.perf_counter()
+        if it % args.side_every == 0:
+            side, side_env_key, side_pol_key = fns['side_run'](actor_p, side, side_env_key, side_pol_key, sc)
+            g_key, gk = jax.random.split(g_key)
+            grp_p, gos, gl = fns['grp_train'](grp_p, gos, side, gk)
+            grp_t = fns['grp_ema'](grp_t, grp_p, jnp.float32(ema)) if ema > 0.0 else grp_p
+            if args.profile_sections:
+                jax.block_until_ready(grp_t)
+        sec_side = time.perf_counter() - t_s0
         oi = None if args.disable_pfsp else pool.sample()
         opp_p, live = (actor_p, live_true) if oi is None else (pool.items[oi]['params'], live_false)
+        t_c0 = time.perf_counter()
         carry, traj, v4, cstats = fns['collect'](actor_p, critic_p, grp_t, side, opp_p, live, anc_arg, sc, carry)
+        if args.profile_sections:
+            jax.block_until_ready(v4)
+        sec_collect = time.perf_counter() - t_c0
+        t_u0 = time.perf_counter()
         u_key, uk = jax.random.split(u_key)
         actor_p, critic_p, aos, cos, ls, ustats = fns['update'](
             actor_p, critic_p, aos, cos, ls, traj, v4, uk, jnp.float32(ent_c), jnp.float32(call_ent_c), lr_scale)
         jax.block_until_ready(actor_p)
+        del traj, v4
+        sec_update = time.perf_counter() - t_u0
         if args.adaptive_kl_target > 0.0:
             kl_val = float(ustats['approx_kl'])
             if kl_val > 1.5 * args.adaptive_kl_target:
                 cur_lr = max(5e-5, cur_lr / 1.15)
             elif kl_val < 0.5 * args.adaptive_kl_target:
-                cur_lr = min(6e-4, cur_lr * 1.15)
+                cur_lr = min(float(args.adaptive_kl_max_lr), cur_lr * 1.15)
         pool.record(oi, float(cstats['opp_r_sum']), int(cstats['opp_eps']))
         it += 1
         if crn_step_fn is not None and (it % args.crn_every == 0):
@@ -1291,6 +1461,8 @@ def main():
         if it % args.log_every == 0 or it == 1:
             row = {'iter': it, 'train_sec': round(train_sec, 1), **tot,
                    **{k: _f(v) for k, v in ustats.items()}, **{k: _f(v) for k, v in cstats.items()},
+                   'cur_lr': round(cur_lr, 8),
+                   'sec_side': round(sec_side, 4), 'sec_collect': round(sec_collect, 4), 'sec_update': round(sec_update, 4),
                    'anchor_r_mean': round(tot['anchor_r_sum'] / max(tot['anchor_eps'], 1), 5),
                    'late_reset_frac_cum': round(tot['late_resets'] / max(tot['episodes'], 1), 4),
                    'grp_ce': _f(gl), 'opp_snapshot_it': None if oi is None else pool.items[oi]['it']}
@@ -1308,15 +1480,16 @@ def main():
             evals_log.append(run_eval(f'it{it}', train_sec, grp_p, grp_t))
             next_eval += args.eval_every_sec
         if args.save_every_sec > 0 and time.perf_counter() - last_save >= args.save_every_sec:
-            save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t)
+            sub = f'ckpt_it{it}_{int(round(train_sec))}s' if args.keep_periodic_ckpts else ''
+            save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t, subdir=sub)
             last_save = time.perf_counter()
             tot['ckpt_saves'] += 1
-            print(f'{TAG} [CKPT] it={it} t_train={train_sec:.0f}s latest checkpoint saved -> {out_dir}', flush=True)
-
-    final = run_eval('final', train_sec, grp_p, grp_t)
-    evals_log.append(final)
+            print(f'{TAG} [CKPT] it={it} t_train={train_sec:.0f}s checkpoint saved -> {out_dir}'
+                  f'{" (+" + sub + ")" if sub else ""}', flush=True)
 
     save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t)
+    final = run_eval('final', train_sec, grp_p, grp_t)
+    evals_log.append(final)
     late_summary = {'late_round_min': LATE_ROUND, 'late_game_frac': args.late_game_frac,
                     'late_ctx_frac_pool_mean': round(tot['late_ctx_frac_sum'] / max(it, 1), 4),
                     'late_reset_frac': round(tot['late_resets'] / max(tot['episodes'], 1), 4)}

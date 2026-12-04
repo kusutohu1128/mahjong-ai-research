@@ -1,0 +1,81 @@
+{
+  "challenger": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/step5_pool_45m/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "baseline": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/phase3_bplusplus_v5_crn_v2_2h/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "protocol": {
+    "seeds": 1024,
+    "hanchans": 4096,
+    "seed_base": 70000000,
+    "completed_hanchans": 4096,
+    "max_steps_used": 1400
+  },
+  "stats": {
+    "mean_rank": 2.45398,
+    "rank_ci95_bootstrap": [
+      2.42346,
+      2.48486
+    ],
+    "mean_tenhou_pt": 4.0924,
+    "tenhou_pt_ci95_bootstrap": [
+      1.7688,
+      6.3831
+    ],
+    "p_two_sided_vs_2.5": 0.0036,
+    "rank_rate_1234": [
+      0.26208,
+      0.24939,
+      0.26099,
+      0.22754
+    ]
+  },
+  "telemetry": {
+    "kyoku": 42539,
+    "win_rate": 0.20943,
+    "deal_in_rate": 0.1071,
+    "riichi_rate": 0.28583,
+    "call_rate": 0.31284,
+    "defense_vs_opp_riichi": {
+      "nontenpai_discards": 114038,
+      "nontenpai_has_genbutsu": 96365,
+      "nontenpai_genbutsu_choice_rate": 0.79855,
+      "nontenpai_nongenbutsu_discards": 37086,
+      "dealin_from_nontenpai_nongenbutsu_cnt": 1118,
+      "dealin_rate_per_nongenbutsu_discard": 0.03015,
+      "dealin_into_riichi_any_cnt": 3111,
+      "dealin_into_riichi_per_kyoku": 0.07313
+    }
+  },
+  "devices": [
+    "cuda:0"
+  ],
+  "elapsed_sec": 159.16
+}

@@ -1,0 +1,81 @@
+{
+  "challenger": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/step6_pool_fcall25_45m/ckpt_it242_902s/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "baseline": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/phase3_bplusplus_v5_crn_v2_2h/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "protocol": {
+    "seeds": 1024,
+    "hanchans": 4096,
+    "seed_base": 70000000,
+    "completed_hanchans": 4096,
+    "max_steps_used": 1630
+  },
+  "stats": {
+    "mean_rank": 2.48718,
+    "rank_ci95_bootstrap": [
+      2.45544,
+      2.51917
+    ],
+    "mean_tenhou_pt": 2.1808,
+    "tenhou_pt_ci95_bootstrap": [
+      -0.3131,
+      4.5923
+    ],
+    "p_two_sided_vs_2.5": 0.432,
+    "rank_rate_1234": [
+      0.23792,
+      0.26917,
+      0.26074,
+      0.23218
+    ]
+  },
+  "telemetry": {
+    "kyoku": 42597,
+    "win_rate": 0.20567,
+    "deal_in_rate": 0.10616,
+    "riichi_rate": 0.28253,
+    "call_rate": 0.31566,
+    "defense_vs_opp_riichi": {
+      "nontenpai_discards": 115254,
+      "nontenpai_has_genbutsu": 96991,
+      "nontenpai_genbutsu_choice_rate": 0.80272,
+      "nontenpai_nongenbutsu_discards": 37397,
+      "dealin_from_nontenpai_nongenbutsu_cnt": 1088,
+      "dealin_rate_per_nongenbutsu_discard": 0.02909,
+      "dealin_into_riichi_any_cnt": 3066,
+      "dealin_into_riichi_per_kyoku": 0.07198
+    }
+  },
+  "devices": [
+    "cuda:0"
+  ],
+  "elapsed_sec": 169.97
+}

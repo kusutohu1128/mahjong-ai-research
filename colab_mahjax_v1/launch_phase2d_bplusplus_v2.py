@@ -136,6 +136,8 @@ def main():
             "phase2c_arm_bplusplus.py",
             "phase2d_arm_bplusplus_v2.py",
             "phase3_v4_modules.py",
+            "phase3_moe_modules.py",
+            "crn_branch_module.py",
         ):
             run(["colab", "--auth", "adc", "upload", "--session", sess, str(BASE_DIR / fname), f"/content/{fname}"])
         run(["colab", "--auth", "adc", "upload", "--session", sess, str(V2_PARAMS), "/content/v2_ppgae_params.pkl"])
