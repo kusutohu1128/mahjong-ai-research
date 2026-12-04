@@ -4,9 +4,36 @@
 
 An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play from random initialization, variance reduction and reproducible evaluation.
 
-**Research update: 2026-12-04 (JST).** From-scratch JAX self-play remains weaker than three frozen Mortal V4 opponents: on 400-game external evaluations the policies sit at mean rank about 2.79-2.93 (2.50 = equal strength), and no difference between our own checkpoints is resolved at this sample size (100 wall-seed blocks detect only differences above roughly 0.18). Internal and external results disagree: on a 4,096-game internal ladder the newest policy (`step5_pool`) beats its predecessors, but against Mortal V4 on the development set it is not better than the much earlier v5 initial checkpoint (paired difference -0.025 at `alpha=0`, +0.055 at `alpha=60`, both intervals include zero). A separate holdout (`seed_start=2000000`) was run four times (two checkpoints x two inference settings, chosen after development results): 2.7900-2.8325. **Erratum:** all v5-lineage training runs used a mis-specified defensive-opponent penalty (tsumogiri was never penalised) and the CRN target was wrongly described as unbiased; see [errata](docs/ERRATA.md). Evaluation numbers are unaffected; the runs have not been repeated.
+**Research update: 2026-12-04 (JST).** From-scratch JAX self-play remains weaker than three frozen Mortal V4 opponents (mean rank 2.50 = equal strength). On a new 4,000-game development set (Dev-1000: 1,000 wall seeds × 4 seats), the best policy, `T1'-Treat`, reached mean rank 2.7653 (95% CI [2.7335, 2.7973]) against 2.9075 for the v5 initial checkpoint. The paired difference, -0.1423 [-0.1845, -0.0995], excludes zero, but it bundles about 8 h of further lineage training, call-shanten input features and an inference-time call guard, so individual contributions are not separated. The pre-registered primary comparison (training-time call guard, `T1'-Treat − T1'-Ctrl`) was -0.0150 [-0.0560, +0.0258], inconclusive with one training seed. The v5 initial checkpoint's earlier 400-game development value (2.8050) lies outside its Dev-1000 interval, so its apparent advantage over later checkpoints on that small set was sampling noise plus setting selection. A log diagnosis found that 35.0% of the previous checkpoint's calls did not advance shanten; adding an inference-time guard to the same weights changed the 400-game development result by -0.0900 [-0.1650, -0.0125] (`alpha=60`). Neither change was detectable on the 4,096-game internal ladder (2.5114, 2.5043). A separate holdout (`seed_start=2000000`) was run four times earlier on December 4 (two checkpoints x two inference settings, chosen after development results): 2.7900-2.8325; it is now retired. **Erratum:** all v5-lineage training runs up to `step5_pool` / `step7` used a mis-specified defensive-opponent penalty (tsumogiri was never penalised), and the CRN target was wrongly described as unbiased; see [errata](docs/ERRATA.md). The `T1'` stage was trained with the fixed code but resumes from `step5_pool`, whose lineage is affected. Evaluation numbers are unaffected; the affected runs have not been repeated.
 
 日本語: [最新の研究概要 (12/04)](docs/MAHJAX_RESEARCH_20261204.md) · [12月3日の研究](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md) · [Seed台帳](docs/SEED_LEDGER.md)
+
+## December 4 (late): log diagnosis, call-shanten guard and pre-registered `T1'` on Dev-1000
+
+### Dev-1000 (`seed_start=1100000`, `seed_key=2026120501`, 1,000 wall seeds × 4 seats = 4,000 games per policy vs 3× Mortal V4)
+
+| Self-play policy | Training-time guard | Inference | Mean rank | 95% bootstrap CI | Tenhou-style pt/game | Win / Deal-in / Call |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| v5 initial, 45 min | - | `alpha=60`, guard off | 2.9075 | [2.8748, 2.9403] | -32.31 | 16.87% / 15.99% / 15.62% |
+| `T1'-Ctrl` (`v6` features, 45 min from `step5_pool`) | off | `alpha=60`, guard on | 2.7803 | [2.7460, 2.8140] | -21.34 | 17.72% / 14.22% / 17.25% |
+| `T1'-Treat` (`v6` features, 45 min from `step5_pool`) | on | `alpha=60`, guard on | 2.7653 | [2.7335, 2.7973] | -20.13 | 17.99% / 13.03% / 21.98% |
+
+Paired differences on the same 1,000 blocks (`paired_block_diff.py`, 10,000 percentile-bootstrap resamples):
+
+| Comparison | Mean-rank difference | 95% CI | pt/game difference | 95% CI |
+| --- | ---: | --- | ---: | --- |
+| `T1'-Treat − T1'-Ctrl` (pre-registered primary; training-time guard only) | -0.0150 | [-0.0560, +0.0258] | +1.22 | [-2.14, +4.50] |
+| `T1'-Ctrl −` v5 initial (bundled) | -0.1273 | [-0.1715, -0.0835] | +10.97 | [+7.37, +14.63] |
+| `T1'-Treat −` v5 initial (bundled) | -0.1423 | [-0.1845, -0.0995] | +12.18 | [+8.62, +15.66] |
+
+- **Primary comparison inconclusive.** The [pre-registered](docs/PREREG_T1_PRIME_20261204.md) criterion (interval below zero) was not met with one training seed (`20261207`) and 2,700 s per arm; the minimum detectable difference at this size is about 0.06. Behaviour changed (deal-in 14.22% to 13.03%, Mortal 12.40%; call rate 17.25% to 21.98%), but rank did not move detectably.
+- **Bundled comparison against v5 initial.** Both `T1'` arms include the lineage training from the v5 initial checkpoint to `step5_pool` (E1-affected), the E1-fixed 45-minute `T1'` stage, the `v6` call-shanten features and the inference guard; the v5 initial run used no guard. Cumulative lineage training time is 34,206.5 s (Ctrl) and 34,207.5 s (Treat).
+- **Dev-100 vs Dev-1000.** The v5 initial checkpoint scored 2.8050 on the reused 400-game development set and 2.9075 on Dev-1000. The earlier Dev-100 ordering, where later checkpoints did not beat it, is consistent with small-sample noise plus the selection of `alpha=60` on Dev-100; `step5_pool` and `step7` were not re-run on Dev-1000.
+- **Still weaker than Mortal V4.** The best interval, [2.7335, 2.7973], is well above 2.50. Dev-1000 is a development set (three runs, all at `alpha=60`), not a holdout. All three runs recorded zero fallbacks and zero tracker mismatches.
+
+**How it was found (D-26, D1).** Per-round log analysis of the 400-game development runs (`diag_mortal_breakdown.py`) showed that from the v5 initial checkpoint to `step7` `it1470` closed hands, riichi, defence against riichi and all-last play all improved, yet net points per round did not (-404.2 to -411.7): calls rose from 14.54% to 26.06% of rounds and lost -572.8 points per call. The v5 observation has no call-node signal for whether a call advances shanten, and 35.0% of calls did not (transcribed from the `diag_call_shanten_logs.py` output; those logs were not kept). Adding only an inference-time guard (`--call-shanten-guard advance_or_tenpai`) to the same weights gave paired differences of -0.0900 [-0.1650, -0.0125] at `alpha=60` and -0.0825 [-0.1625, -0.0025] at `alpha=0` on the same 100 development blocks. These two settings share walls and weights, so they are not independent replications, and the `alpha=0` t-interval reaches +0.001. D1 used the guard before a later fix for already-open hands ([E9](docs/ERRATA.md)).
+
+**Bridge self-tests.** Parity self-tests with `self_test: true` are published: [`self_test_parity_report.json`](colab_mahjax_v1/results/20261204/self_test_parity_report.json) (`step5_pool`, 3,295 decisions, plus a 1-block arena smoke test) and [`self_test_v6_trained_parity.json`](colab_mahjax_v1/results/20261204/self_test_v6_trained_parity.json) (trained `T1'-Treat`, `v6`, guard on, 3,482 decisions, 3,482 call-shanten checks). Both report zero feature, action-map and call-shanten mismatches.
 
 ## December 4: holdout external evaluation and 4,096-game ladder
 
@@ -29,8 +56,10 @@ On the matched 100 holdout blocks, `step5_pool − crnv2_2h` was -0.0275 (`alpha
 | `step4_treat` vs `step4_ctrl` | 2.3672 | [2.3341, 2.3997] | +8.78 | <0.0001 |
 | `step5_pool` vs `crnv2_2h` | 2.4540 | [2.4235, 2.4849] | +4.09 | 0.0036 |
 | `step6_pool_fcall25` vs `step5_pool` | 2.4800 | [2.4479, 2.5115] | +0.67 | 0.2050 |
+| D1: `step7` `it1470` + inference guard vs same weights without guard | 2.5114 | [2.4836, 2.5397] | -1.02 | 0.4308 |
+| `T1'-Treat` vs `T1'-Ctrl` (both with inference guard) | 2.5043 | [2.4723, 2.5364] | +1.18 | 0.7968 |
 
-Four of the fifteen ladder comparisons are shown; all fifteen are in the [December 4 update](docs/MAHJAX_RESEARCH_20261204.md). All reuse the same 1,024 wall seeds, without multiplicity correction. Ladder numbers are relative to a different opponent in each row and are not an external strength scale. Each condition has a single training seed, so a small p-value separates two checkpoints, not two methods; see [interpretation limits](docs/ERRATA.md#interpretation-limits-that-the-tables-do-not-show).
+Six of the seventeen ladder comparisons are shown; all seventeen are in the [December 4 update](docs/MAHJAX_RESEARCH_20261204.md). All reuse the same 1,024 wall seeds, without multiplicity correction. Ladder numbers are relative to a different opponent in each row and are not an external strength scale. Each condition has a single training seed, so a small p-value separates two checkpoints, not two methods; see [interpretation limits](docs/ERRATA.md#interpretation-limits-that-the-tables-do-not-show).
 
 A 3.64M-parameter 4-expert Soft-MoE prototype (`v6-MoE`, L4 60 min) was also evaluated on the 400-game development set (`seed_start=1000000`), recording mean rank 2.8550 (`alpha=60`, average winning hand 7,961 pt, per-decision p99 6.003 ms). Full numerical reports: [December 4 evidence](colab_mahjax_v1/results/20261204/) · [Japanese/English research update](docs/MAHJAX_RESEARCH_20261204.md).
 
@@ -128,6 +157,6 @@ A proposed six-month program would begin with compatibility and throughput bench
 
 ## Research integrity and publication
 
-The project uses frozen baselines, seed-clustered comparisons, separated development/holdout evaluations, and explicit acceptance gates. Evaluation seed ranges and holdout status are tracked in the [seed ledger](docs/SEED_LEDGER.md); the December 4 holdout range is retired. Prior Mortal-initialized research did not produce an accepted stronger model. For example, Oracle RL v4 finished a 1,024-game holdout with mean rank 2.5107 (baseline 2.5000). A failed hypothesis is a research result, not a reason to hide the experiment.
+The project uses frozen baselines, seed-clustered comparisons, separated development/holdout evaluations, and explicit acceptance gates. Evaluation seed ranges and holdout status are tracked in the [seed ledger](docs/SEED_LEDGER.md); the December 4 holdout range is retired, and experiments such as `T1'` are [pre-registered](docs/PREREG_T1_PRIME_20261204.md) before training. Prior Mortal-initialized research did not produce an accepted stronger model. For example, Oracle RL v4 finished a 1,024-game holdout with mean rank 2.5107 (baseline 2.5000). A failed hypothesis is a research result, not a reason to hide the experiment.
 
 This repository is a curated public research source showcase. Private credentials, cloud account identifiers, third-party weights, full traces and checkpoint binaries are excluded. No project-wide license grant is implied; third-party dependencies retain their own licenses. See [provenance](docs/PROVENANCE.md).

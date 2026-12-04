@@ -24,6 +24,8 @@ Corrections to published code and results. Entries are never removed; affected r
 
 These checkpoints were trained against a mis-specified opponent mix. Comparisons among them (all share the defect) remain internally consistent, but none of them tests the opponent design described in the text, and the size of the effect on playing strength is unknown. They have not been rerun. Runs without `--self-def-frac` (B++ v1-v4.1 and earlier) are unaffected.
 
+**Later runs on top of affected parents.** The pre-registered `T1'` arms (`t1p_ctrl_v6_guardoff_45m`, `t1p_treat_v6_guardon_45m`, 2026-12-04) were trained with the fixed `risk_decode.py` (SHA-256 prefix `2488b8cec58e`, recorded in each report) and `self_def_frac = 0.2`, but they resume from `step5_pool_45m`. Only their own 2,700 s stage is E1-fixed; the 31,505.3 s of parent lineage up to `step5_pool` was trained under E1. They are therefore not a rerun of the affected runs, and their comparison with the v5 initial checkpoint does not measure the effect of the fix.
+
 **Fix.** The penalty now lives in one module, `colab_mahjax_v1/risk_decode.py`, used by the trainer, the ladder and the external evaluator, with named action/feature constants asserted at import. `check_risk_decode.py` compares it with an independent reference and shows that the legacy copy differs on exactly the TSUMOGIRI and RIICHI columns.
 
 ## E2: two risk-decoding implementations (fixed)
@@ -67,6 +69,12 @@ Every report from `phase2d_arm_bplusplus_v2.py`, including v5 and v6-MoE runs, s
 
 `fast_observe_v5` read the shanten feature as `gf4[FAST_GLOB_DIM]` and the min-shanten plane as `FAST_TILE_CHANNELS + 1`; both happened to equal the right columns (43 and 19). They and the context offsets (`ctx[:, 4..7]`) are now named constants. Values are unchanged, so no result is affected; the older `phase2b` / `phase2c` trainers still use numeric context offsets.
 
+## E9: D1 call-shanten guard used a meld-blind current shanten for already-open hands (fixed before `T1'`)
+
+The first version of the call-shanten guard computed the caller's current shanten `cur_sh` with Mahjax's `Shanten.number` also for hands that already held a meld. That function ignores melds and takes the minimum over normal, seven-pairs and thirteen-orphans forms, but the latter two cannot be completed once a meld exists, so on such hands an advancing call could look like a worsening one and be blocked. The fix (A-1) uses the normal-form shanten as soon as the hand holds any meld; the published `call_shanten.py` (SHA-256 prefix `f11d79b28ce1`) contains it and `check_call_shanten.py` tests it.
+
+**Affected results.** The three D1 reports (`ladder_d1_step7_guard_vs_raw_4096h.json`, `eval_mortal_d1_step7_90m_guard_a0_400h.json`, `eval_mortal_d1_step7_90m_guard_a60_400h.json`) were produced with the old version and predate `module_sha256s`, so the exact module cannot be identified from the JSON; the current code does not reproduce them bit-for-bit. The `T1'` training runs, the `T1'` ladder, the three Dev-1000 reports and `self_test_v6_trained_parity.json` all record `call_shanten.py` `f11d79b28ce1` (fixed). The D1 numbers are kept as published, labelled as pre-fix.
+
 ## Interpretation limits that the tables do not show
 
 1. **Ladder p-values compare two checkpoints, not two methods.** Each condition has one training seed. `step4_treat` vs `step4_ctrl` bundles five setting changes, and because the budget is wall-clock time the two arms saw 382,156 vs 316,154 round episodes (+21%) in the same 2,700 s.
@@ -76,8 +84,14 @@ Every report from `phase2d_arm_bplusplus_v2.py`, including v5 and v6-MoE runs, s
 5. **Latency.** `per_decision_p50/p99` (about 1.7 / 4 ms) is batch time divided by batch size. A single batched call is p50 about 12 ms, p99 about 20 ms (`react_batch_call_*`), plus a first-call JIT of 2.5-2.9 s. All are far below the 1.5 s target, but only the batch-call figures are per-call latencies.
 6. **Reference opponent.** Mortal V4 here is one third-party checkpoint (`mortal_582500`), whose absolute strength is not calibrated; 2.50 means parity with that checkpoint only.
 7. **Randomness.** Policy sampling defaults to the `rbg` PRNG, which is not guaranteed identical across devices or batch shapes; runs are not bitwise reproducible across machines.
-8. **History.** The repository has few commits; the code that produced the December 2-3 results cannot be pinned to a commit. Weights are not published and no license is granted. Commits from December 4 on were made with an AI coding agent (Devin) under the owner's direction; "audited" in earlier wording refers to the owner's own review plus AI-assisted review, not an independent third-party audit.
+8. **Bundled Dev-1000 comparisons.** `T1'-Ctrl` / `T1'-Treat` versus the v5 initial checkpoint (-0.1273 / -0.1423 on 1,000 blocks) bundle further lineage training (E1-affected up to `step5_pool`), the E1-fixed `T1'` stage, the `v6` call-shanten features and the inference-time guard, which the v5 initial run did not use. Only `T1'-Treat − T1'-Ctrl` (-0.0150 [-0.0560, +0.0258], one training seed) is a one-variable comparison, and it is inconclusive. All Dev-1000 runs used `alpha=60`; the primary setting `alpha=0` of item 3 has not been evaluated there. The v5 initial checkpoint scored 2.8050 on Dev-100 and 2.9075 on Dev-1000 at `alpha=60`, which supports reading item 3 as a development-set selection effect.
+9. **History.** The repository has few commits; the code that produced the December 2-3 results cannot be pinned to a commit. Weights are not published and no license is granted. Commits from December 4 on were made with an AI coding agent (Devin) under the owner's direction; "audited" in earlier wording refers to the owner's own review plus AI-assisted review, not an independent third-party audit.
 
 ## Open items
 
-Frozen training / evaluation opponents are identified by path, not SHA-256. Evaluation seed ranges and holdout status are tracked in the [seed ledger](SEED_LEDGER.md).
+- Frozen training / evaluation opponents are identified by path, not SHA-256. Evaluation seed ranges and holdout status are tracked in the [seed ledger](SEED_LEDGER.md).
+- E1-affected runs have not been retrained from scratch with the fixed code; `T1'` only continues an affected parent (see E1).
+- `T1'` has one training seed. Its pre-registered primary comparison was inconclusive, so the reserved replication seed `20261208` has not been used.
+- The sealed holdout (`3,000,000 .. 3,000,999`) has not been run; Dev-1000 results are development results.
+- The 35.0% non-advancing-call figure of the D-26 diagnosis is transcribed from the `diag_call_shanten_logs.py` run output; the game logs and that output were not kept and cannot be recomputed from published files.
+- Bridge parity (C-20): self-test records with `self_test: true` are now published (`colab_mahjax_v1/results/20261204/self_test_parity_report.json`, `self_test_v6_trained_parity.json`), both with all mismatch counts 0. The arena reports themselves still record `self_test: false`; parity is established by these separate runs, not inside each evaluation.

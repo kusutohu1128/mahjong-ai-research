@@ -1,0 +1,131 @@
+{
+  "args": {
+    "actor_params": "<WORKSPACE>/colab_mahjax_v1/t1p_treat_v6_guardon_45m/actor_params_Bplusplus_v2.pkl",
+    "mortal_ckpt": "",
+    "blocks": 25,
+    "chunk_blocks": 5,
+    "seed_start": 1000000,
+    "seed_key": 2026120301,
+    "out_json": "<WORKSPACE>/colab_mahjax_v1/self_test_v6_trained_parity.json",
+    "mortal_device": "cpu",
+    "mortal_agari_guard": false,
+    "self_test": true,
+    "parity_games": 4,
+    "parity_max_steps": 3000,
+    "parity_seed": 777,
+    "skip_arena": true,
+    "keep_logs": "",
+    "aux_def_critic_params": "",
+    "risk_alpha": 0.0,
+    "risk_alpha_sh1": -1.0,
+    "risk_alpha_tenpai": 0.0,
+    "risk_threat_thresh": 0.0,
+    "call_shanten_guard": "advance_or_tenpai"
+  },
+  "actor": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/t1p_treat_v6_guardon_45m/actor_params_Bplusplus_v2.pkl",
+    "sha256": "32831daeac41ca3aa3107af972af5031a032fe3c335c58cdb1db2b12e2c25400",
+    "obs_version": "v6",
+    "obs_dims": [
+      42,
+      68
+    ],
+    "river_attn": true,
+    "arch": {
+      "obs_version": "v6",
+      "tile_channels": 42,
+      "glob_dim": 68,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "n_params": 2224035
+  },
+  "protocol": "1v3 Duplicate (libriichi OneVsThree): each block seed played 4x, challenger rotated over seats 0..3",
+  "tenhou_pt_table": [
+    90.0,
+    45.0,
+    0.0,
+    -135.0
+  ],
+  "env": {
+    "python": "3.11.15",
+    "jax": "0.10.2",
+    "cpus": 24
+  },
+  "provenance": {
+    "git": {
+      "git_commit": null,
+      "git_dirty": null
+    },
+    "script_sha256": "f279b0dd018e66a89b01b2a294399e4aad70197bf313f7afe9f1ad4eaacb1f7c",
+    "module_sha256s": {
+      "fast_mahjax.py": "5a3b754fd1d0b4b870343959c1f4f4ee534fba33af383f02fdc0a093846c7358",
+      "risk_decode.py": "2488b8cec58e3e492700558deeb832a74698067581bc91f8ee7b5a3868cf5edf",
+      "call_shanten.py": "f11d79b28ce1ef0641b1c0e8446ec25354951aae4dd804f99a40517ddd75cdd0",
+      "phase3_v4_modules.py": "e99f21d9936f7cf581f7d467bc0583ea76b9666f82e3dd5b14f7312bc2c40d88",
+      "phase2d_arm_bplusplus_v2.py": "39c00efec0f0318edd7ce642f9c37aa92aaf388c8ac55eba1a8417f908c5af19"
+    },
+    "mahjax": {
+      "mahjax_version": "0.3.3",
+      "jax_version": "0.10.2",
+      "env_id": "red_4p",
+      "round_modes": null
+    }
+  },
+  "self_test": {
+    "notation": {
+      "tile_roundtrip_bad": 0,
+      "dora_map_bad": 0,
+      "passed": true
+    },
+    "parity": {
+      "decisions": 3482,
+      "feature_mismatch": 0,
+      "max_abs_diff_tile": 0.0,
+      "max_abs_diff_glob": 0.0,
+      "field_mismatch": {},
+      "history_mismatch": 0,
+      "wall_mismatch": 0,
+      "action_map_checked": 2917,
+      "action_map_mismatch": 0,
+      "own_hand_mismatch": 0,
+      "examples": [],
+      "meld_code_checks": 12,
+      "discard_mask_checked": 2801,
+      "discard_mask_mismatch": 0,
+      "token_mismatch": 0,
+      "token_checked": 3482,
+      "kinds": {
+        "dahai": 2728,
+        "pon": 52,
+        "chi": 45,
+        "hora": 34,
+        "ankan": 7,
+        "reach": 48,
+        "ryukyoku": 2,
+        "kakan": 1
+      },
+      "call_shanten_checked": 3482,
+      "call_shanten_mismatch": 0,
+      "call_nodes": 661,
+      "call_kind_legal": [
+        247,
+        201,
+        135,
+        175,
+        15
+      ],
+      "call_kind_advance": [
+        130,
+        97,
+        70,
+        85,
+        0
+      ],
+      "passed": true
+    }
+  }
+}

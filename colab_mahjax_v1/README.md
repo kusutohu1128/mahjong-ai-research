@@ -34,6 +34,10 @@ The standalone `bench_tpu_workload.py` contains only the workload extracted from
 
 Adds `phase3_moe_modules.py` (4-expert Soft-MoE actor upgrade), `eval_ladder_mahjax.py` (4,096-game pure-JAX Duplicate internal ladder), `test_step2_foundation.py`, trainer updates for controlled adaptive-KL/pool experiments, and sanitized reports under `results/20261204/` including 400-game unseen holdout external evaluations (`seed_start=2000000`) and 4,096-game ladder results. See [December 4 research](../docs/MAHJAX_RESEARCH_20261204.md).
 
+## December 4 (late): call-shanten guard, `T1'` and Dev-1000
+
+`call_shanten.py` (post-call shanten, kuikae-aware, used for the `v6` observation and for `--call-shanten-guard` / `--train-call-shanten-guard`), `diag_call_shanten_logs.py` and `check_call_shanten.py` were added earlier. `results/20261204/` now also contains the D-26 / D1 diagnostics and reports, the pre-registered `T1'` training reports and ladder, the three 4,000-game Dev-1000 external evaluations and two `--self-test` parity records. See [December 4 research](../docs/MAHJAX_RESEARCH_20261204.md) and the [`T1'` pre-registration](../docs/PREREG_T1_PRIME_20261204.md).
+
 ## Corrections (December 4)
 
 `risk_decode.py` is the only implementation of inference/opponent risk decoding; run `python check_risk_decode.py` (CPU, add `--env` for the Mahjax legality check). `paired_block_diff.py NEW.json OLD.json` reproduces the paired block-bootstrap differences quoted in the docs. Training runs with `--self-def-frac > 0` made before this fix are affected by [erratum E1](../docs/ERRATA.md). `crn_branch_module.py` is a variance-reduction heuristic, not an unbiased estimator (E3).
