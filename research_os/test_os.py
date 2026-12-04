@@ -88,6 +88,22 @@ def test_invalid_isolation_and_branching():
         print('[PASS] INVALID retry isolation, idempotent freeze, and conditional PASS/FAIL DAG verified.')
 
 
+def test_unknown_operator_never_matches():
+    from os_engine import evaluate_metric_rules
+    bad = [{'verdict': 'PASS', 'when': [{'metric': 'mean_rank', 'op': '=<', 'value': 2.45}]}]
+    assert evaluate_metric_rules(bad, {'mean_rank': 3.9}) == ('INVALID', 'unknown_op:=<')
+    try:
+        validate_spec({'graph_id': 'badop', 'nodes': [{'id': 'a', 'rules': bad}]})
+        raise AssertionError('unknown operator accepted at freeze')
+    except ValueError:
+        pass
+    ne = [{'verdict': 'PASS', 'when': [{'metric': 'fallback', 'op': '!=', 'value': 0}]}]
+    assert evaluate_metric_rules(ne, {'fallback': 0})[0] == 'INCONCLUSIVE'
+    assert evaluate_metric_rules(ne, {'fallback': 2})[0] == 'PASS'
+    print('[PASS] Unknown metric operators are INVALID / rejected at freeze; != supported.')
+
+
 if __name__ == '__main__':
+    test_unknown_operator_never_matches()
     test_cycle_and_unknown_ref_rejected()
     test_invalid_isolation_and_branching()

@@ -55,6 +55,29 @@ Until 2026-12-04 the result JSONs did not record the code commit, the parent-che
 - **Existing JSONs are unchanged.** Cumulative times for the published v5 lineage were reconstructed from the saved reports and are tabulated in the [December 4 update](MAHJAX_RESEARCH_20261204.md) (`step5_pool`: 31,505.3 s along the resume chain; 33,305.6 s including the B+ anchor opponent). `step7_pool_dora_2h` was started before this change and its report will not contain the new fields.
 - **Limits.** Runs resumed from `/content/resume` on Colab (`v6-MoE`, B++ v3 continuation) cannot be traced; the lineage walk reports `lineage_chain_complete: false` in such cases. Frozen opponents (`--anchor-params`, `--arm-b-params`, `--arm-bplus-params`) are recorded by path only, not by hash.
 
+## E6 (second external review, 2026-12-04): research_os accepted unknown rule operators (fixed)
+
+`evaluate_metric_rules` skipped any operator it did not recognise (a typo, or `!=`), so such a clause counted as satisfied and a rule could return PASS wrongly. Unknown operators are now rejected when a spec is frozen and evaluate to INVALID; `!=` is supported; `research_os/test_os.py` covers both. The December Mahjax experiments were not run through this DAG, so no published verdict depended on it; conversely, the holdout discipline for those experiments rests on the Markdown [seed ledger](SEED_LEDGER.md), not on enforced tooling.
+
+## E7: training reports carried fixed labels (fixed for new outputs)
+
+Every report from `phase2d_arm_bplusplus_v2.py`, including v5 and v6-MoE runs, said `'arm': 'B++v2'` and `'aux_heads_in_actor_params': False`. Both are now derived from the actor parameters. Published JSONs keep the old labels; use `features.actor_arch` / `actor_params` to identify the model.
+
+## E8: remaining index-by-number reads (fixed)
+
+`fast_observe_v5` read the shanten feature as `gf4[FAST_GLOB_DIM]` and the min-shanten plane as `FAST_TILE_CHANNELS + 1`; both happened to equal the right columns (43 and 19). They and the context offsets (`ctx[:, 4..7]`) are now named constants. Values are unchanged, so no result is affected; the older `phase2b` / `phase2c` trainers still use numeric context offsets.
+
+## Interpretation limits that the tables do not show
+
+1. **Ladder p-values compare two checkpoints, not two methods.** Each condition has one training seed. `step4_treat` vs `step4_ctrl` bundles five setting changes, and because the budget is wall-clock time the two arms saw 382,156 vs 316,154 round episodes (+21%) in the same 2,700 s.
+2. **Internal vs external disagreement is confounded.** Opponent family (own lineage vs Mortal) and simulator / rules (Mahjax vs libriichi) change together. Own checkpoints have not been played against each other in libriichi.
+3. **The inference-time risk adjustment is probably a development-set selection effect.** `alpha=60` was chosen on the development seeds, where it moved the v5 initial checkpoint by -0.1225 (2.9275 to 2.8050). On the holdout it moved `crnv2_2h` by +0.0075 (2.8250 to 2.8325) and `step5_pool` by -0.0075 (2.7975 to 2.7900). Treat `alpha=0` as the primary setting.
+4. **CRN auxiliary loss, beyond E3.** State selection takes the first valid rows in environment order (biased to low-index, self-play environments) and keeps only the last matching state in the harvest window; the confidence weight uses a K=16 standard error with `ddof=0`, and `tau=0.05` sharpens targets, so noisy estimates can receive strong targets; the update shares the PPO Adam state.
+5. **Latency.** `per_decision_p50/p99` (about 1.7 / 4 ms) is batch time divided by batch size. A single batched call is p50 about 12 ms, p99 about 20 ms (`react_batch_call_*`), plus a first-call JIT of 2.5-2.9 s. All are far below the 1.5 s target, but only the batch-call figures are per-call latencies.
+6. **Reference opponent.** Mortal V4 here is one third-party checkpoint (`mortal_582500`), whose absolute strength is not calibrated; 2.50 means parity with that checkpoint only.
+7. **Randomness.** Policy sampling defaults to the `rbg` PRNG, which is not guaranteed identical across devices or batch shapes; runs are not bitwise reproducible across machines.
+8. **History.** The repository has few commits; the code that produced the December 2-3 results cannot be pinned to a commit. Weights are not published and no license is granted. Commits from December 4 on were made with an AI coding agent (Devin) under the owner's direction; "audited" in earlier wording refers to the owner's own review plus AI-assisted review, not an independent third-party audit.
+
 ## Open items
 
-Remaining hard-coded context indices (`ctx[:, 4..7]`, layout documented at `CTX_DIM` in `phase2_ab_trainer.py`) are unchanged. Frozen training / evaluation opponents are identified by path, not SHA-256. Evaluation seed ranges and holdout status are tracked in the [seed ledger](SEED_LEDGER.md).
+Frozen training / evaluation opponents are identified by path, not SHA-256. Evaluation seed ranges and holdout status are tracked in the [seed ledger](SEED_LEDGER.md).

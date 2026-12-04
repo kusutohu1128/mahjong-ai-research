@@ -19,7 +19,7 @@ An independent research project using four-player Japanese riichi mahjong as a t
 | `step5_pool`, 45 min | `alpha=0` | 2.7975 | [2.7050, 2.8900] | -23.74 | 17.83% / 14.01% / 27.82% |
 | `step5_pool`, 45 min | `alpha=60` | 2.7900 | [2.6925, 2.8900] | -21.15 | 17.77% / 13.15% / 28.18% |
 
-On the matched 100 holdout blocks, `step5_pool − crnv2_2h` was -0.0275 (`alpha=0`, exploratory 95% bootstrap CI [-0.1600, +0.1000]) and -0.0425 (`alpha=60`, CI [-0.1700, +0.0850]); neither excludes zero. All 400-game holdout runs recorded zero fallbacks and zero hand/target tracker mismatches (`step5_pool` `alpha=60` per-decision p99: 4.033 ms; batch max including initial JIT: 2576.788 ms).
+On the matched 100 holdout blocks, `step5_pool − crnv2_2h` was -0.0275 (`alpha=0`, exploratory 95% bootstrap CI [-0.1600, +0.1000]) and -0.0425 (`alpha=60`, CI [-0.1700, +0.0850]); neither excludes zero. The risk adjustment chosen on development seeds (`alpha=60`) did not transfer: on the holdout it changed mean rank by +0.0075 (`crnv2_2h`) and -0.0075 (`step5_pool`), versus -0.1225 for the v5 initial checkpoint on the development set, so `alpha=0` should be read as the primary setting. All 400-game holdout runs recorded zero fallbacks and zero hand/target tracker mismatches (`step5_pool` `alpha=60` amortized per-decision p99 (batch time / batch size): 4.033 ms; a single batched call is about 12 ms p50 / 20 ms p99; batch max including initial JIT: 2576.788 ms).
 
 ### Pure-JAX Duplicate internal ladder (1,024 wall seeds × 4 seats = 4,096 games, `alpha=0`)
 
@@ -30,7 +30,7 @@ On the matched 100 holdout blocks, `step5_pool − crnv2_2h` was -0.0275 (`alpha
 | `step5_pool` vs `crnv2_2h` | 2.4540 | [2.4235, 2.4849] | +4.09 | 0.0036 |
 | `step6_pool_fcall25` vs `step5_pool` | 2.4800 | [2.4479, 2.5115] | +0.67 | 0.2050 |
 
-Four of the fifteen ladder comparisons are shown; all fifteen are in the [December 4 update](docs/MAHJAX_RESEARCH_20261204.md). All reuse the same 1,024 wall seeds, without multiplicity correction. Ladder numbers are relative to a different opponent in each row and are not an external strength scale.
+Four of the fifteen ladder comparisons are shown; all fifteen are in the [December 4 update](docs/MAHJAX_RESEARCH_20261204.md). All reuse the same 1,024 wall seeds, without multiplicity correction. Ladder numbers are relative to a different opponent in each row and are not an external strength scale. Each condition has a single training seed, so a small p-value separates two checkpoints, not two methods; see [interpretation limits](docs/ERRATA.md#interpretation-limits-that-the-tables-do-not-show).
 
 A 3.64M-parameter 4-expert Soft-MoE prototype (`v6-MoE`, L4 60 min) was also evaluated on the 400-game development set (`seed_start=1000000`), recording mean rank 2.8550 (`alpha=60`, average winning hand 7,961 pt, per-decision p99 6.003 ms). Full numerical reports: [December 4 evidence](colab_mahjax_v1/results/20261204/) · [Japanese/English research update](docs/MAHJAX_RESEARCH_20261204.md).
 

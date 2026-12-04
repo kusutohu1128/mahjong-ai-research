@@ -64,6 +64,7 @@ NP = 4
 RANK_REWARD = np.array([1.0, 0.5, 0.0, -1.5], np.float32)  # training reward (Tenhou-shaped)
 TENHOU_PT = np.array([90.0, 45.0, 0.0, -135.0], np.float32)  # evaluation points
 CTX_DIM = 12  # [score x4 (abs), round, honba, kyotaku, dealer, init_wind x4 (abs)]
+CTX_SCORE, CTX_ROUND, CTX_HONBA, CTX_KYOTAKU, CTX_DEALER, CTX_INIT_WIND = 0, 4, 5, 6, 7, 8  # offsets written by ctx_of
 GRP_IN = 4 + 4 + 4 + 12 + 2  # rotated scores, dealer-rel, own init_wind, round one-hot, honba, kyotaku
 MAX_SLOTS = 16  # kyoku-start contexts remembered per side-pool hanchan
 ARM_NAMES = {'A': 'half_ppo_pub', 'B': 'single_grp_priv', 'C': 'single_grp_priv_crn'}
@@ -255,17 +256,17 @@ def ctx_of(st):
 
 
 def grp_features(ctx, p):
-    sc = ctx[0:4]
-    rnd = ctx[4].astype(jnp.int32)
-    dealer = ctx[7].astype(jnp.int32)
-    iw = ctx[8:12].astype(jnp.int32)
+    sc = ctx[CTX_SCORE:CTX_SCORE + NP]
+    rnd = ctx[CTX_ROUND].astype(jnp.int32)
+    dealer = ctx[CTX_DEALER].astype(jnp.int32)
+    iw = ctx[CTX_INIT_WIND:CTX_INIT_WIND + NP].astype(jnp.int32)
     order = (jnp.arange(NP) + p) % NP
     return jnp.concatenate([
         (sc[order] - 250.0) / 100.0,
         jax.nn.one_hot((dealer - p) % NP, NP, dtype=F32),
         jax.nn.one_hot(iw[p], NP, dtype=F32),
         jax.nn.one_hot(jnp.clip(rnd, 0, 11), 12, dtype=F32),
-        ctx[5:6] / 5.0, ctx[6:7] / 4.0,
+        ctx[CTX_HONBA:CTX_HONBA + 1] / 5.0, ctx[CTX_KYOTAKU:CTX_KYOTAKU + 1] / 4.0,
     ])
 
 

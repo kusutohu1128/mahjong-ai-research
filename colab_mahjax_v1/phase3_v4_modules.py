@@ -34,8 +34,11 @@ from fast_mahjax import (
     TC_UKEIRE,
 )
 
-TC_MIN_SHANTEN = FAST_TILE_CHANNELS + 1  # 19 (from fast_observe_v2)
-GC_SHANTEN = FAST_GLOB_DIM  # 43 (cur_shanten / 8 from fast_observe_v2)
+from fast_mahjax import GC_CUR_SHANTEN, TC_MIN_SHANTEN_DISCARD  # noqa: E402
+
+TC_MIN_SHANTEN = TC_MIN_SHANTEN_DISCARD  # named in fast_mahjax (was FAST_TILE_CHANNELS + 1)
+GC_SHANTEN = GC_CUR_SHANTEN  # named in fast_mahjax (was FAST_GLOB_DIM, equal only by coincidence of layout)
+assert (TC_MIN_SHANTEN, GC_SHANTEN) == (19, 43), (TC_MIN_SHANTEN, GC_SHANTEN)
 from phase2_ab_trainer import (
     F16,
     F32,

@@ -1102,12 +1102,12 @@ def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
     c_p = state.current_player.astype(jnp.int32)
     f32 = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
 
-    cur_sh = jnp.round(gf4[FAST_GLOB_DIM] * 8.0)  # exact integer shanten
+    cur_sh = jnp.round(gf4[GC_CUR_SHANTEN] * 8.0)  # exact integer shanten
     is_tenpai = cur_sh <= 0.0
     # Max live wait count among min-shanten legal discards (TC_UKEIRE is raw_ukeire / 32.0)
     live_waits = jnp.where(
         is_tenpai,
-        jnp.max(tile_feat[:, TC_UKEIRE] * tile_feat[:, FAST_TILE_CHANNELS + 1]) * UKEIRE_NORM,
+        jnp.max(tile_feat[:, TC_UKEIRE] * tile_feat[:, TC_MIN_SHANTEN_DISCARD]) * UKEIRE_NORM,
         0.0,
     )
     good_wait = is_tenpai & (live_waits >= 6.0)

@@ -14,6 +14,11 @@ Known limitations (this is a variance-reduction heuristic, NOT an unbiased advan
      branching seat for the REST of the round, so it estimates Q(riichi) - Q(never riichi this round), which is
      not Q(riichi) - Q(dama now) under the current policy. `dama_mode='one_turn'` forbids RIICHI only at the
      branching decision and lets the policy riichi later.
+  4. Harvesting takes the first valid rows in environment order (low-index = self-play environments) and, per
+     environment, only the LAST riichi-/call-legal state seen in the harvest window.
+  5. The confidence weight |A| / se uses se = std(ddof=0) / sqrt(K) with K = 16, and tau = 0.05 sharpens the
+     sigmoid target, so a noisy estimate can still produce a strong target.
+  6. The auxiliary update reuses the PPO actor optimizer state (shared Adam moments).
 No controlled ablation isolates the effect of this auxiliary loss from continued training.
 
 Functions:

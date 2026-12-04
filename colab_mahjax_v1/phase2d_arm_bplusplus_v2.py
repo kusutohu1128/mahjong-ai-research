@@ -97,7 +97,13 @@ from fast_mahjax import (  # noqa: E402
 from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
 from provenance_meta import git_provenance, lineage_provenance, mahjax_provenance, sha256_file  # noqa: E402
 from phase2_ab_trainer import (  # noqa: E402
+    CTX_DEALER,
+    CTX_HONBA,
+    CTX_KYOTAKU,
+    CTX_ROUND,
+    CTX_SCORE,
     F16,
+    NP,
     F32,
     NUM_ACTIONS,
     _dense16,
@@ -445,7 +451,7 @@ def build(args):
             # falls back to the uniform draw above when no late context exists yet.
             kl1, kl2 = jax.random.split(jax.random.fold_in(key, 1))
             valid = (jnp.arange(G)[:, None] < nb) & (jnp.arange(MAX_SLOTS)[None, :] < side['buf_nslot'][:, None])
-            late = (valid & (side['buf_ctx'][..., 4] >= LATE_ROUND)).reshape(-1)
+            late = (valid & (side['buf_ctx'][..., CTX_ROUND] >= LATE_ROUND)).reshape(-1)
             cdf = jnp.cumsum(late.astype(jnp.int32))
             n_late = cdf[-1]
             r = jax.random.randint(kl1, (n,), 0, jnp.maximum(n_late, 1))
@@ -454,10 +460,11 @@ def build(args):
             ctx = jnp.where(use_late[:, None], side['buf_ctx'].reshape(G * MAX_SLOTS, CTX_DIM)[li], ctx)
         default = jnp.array([250, 250, 250, 250, 0, 0, 0, 0, 0, 1, 2, 3], F32)
         ctx = jnp.where(nb > 0, ctx, default[None])
-        dealer = ctx[:, 7].astype(jnp.int32)
+        dealer = ctx[:, CTX_DEALER].astype(jnp.int32)
         idx = (dealer[:, None] + jnp.arange(NP)[None]) % NP
-        scores_rel = jnp.take_along_axis(ctx[:, 0:4], idx, axis=1).astype(jnp.int32)
-        return scores_rel, ctx[:, 4].astype(jnp.int32), ctx[:, 5].astype(jnp.int32), ctx[:, 6].astype(jnp.int32)
+        scores_rel = jnp.take_along_axis(ctx[:, CTX_SCORE:CTX_SCORE + NP], idx, axis=1).astype(jnp.int32)
+        return (scores_rel, ctx[:, CTX_ROUND].astype(jnp.int32), ctx[:, CTX_HONBA].astype(jnp.int32),
+                ctx[:, CTX_KYOTAKU].astype(jnp.int32))
 
     def init_side(key):
         Bs, G = args.side_envs, args.grp_buffer_games
@@ -603,7 +610,7 @@ def build(args):
     def collect(ap, cp, gtp, side, opp_p, opp_live, anc_p, sc, carry):
         st, ctxb, lseat, anc, env_key, pol_key = carry
         pool, pool_ctx, pool_anc, env_key = make_pool(side, env_key)
-        pool_late = pool_ctx[:, 4] >= LATE_ROUND
+        pool_late = pool_ctx[:, CTX_ROUND] >= LATE_ROUND
         uses = jnp.zeros((B,), jnp.int32)
         ar = jnp.arange(B)
         is_self_env = ar < B_self
@@ -1504,8 +1511,11 @@ def main():
     print(f'{TAG} late-game contexts: {late_summary}', flush=True)
     lineage = provenance['lineage']
     lineage['cumulative_lineage_train_sec'] = round(lineage['parent_cumulative_train_sec'] + train_sec, 1)
+    _actor_is_moe = isinstance(actor_p, dict) and 'moe_router' in actor_p
+    _actor_owns_aux = isinstance(actor_p, dict) and 'aux_def' in actor_p
     report = {
-        'arm': 'B++v2', 'arm_name': ARM_NAME, 'args': {k: v for k, v in vars(args).items() if k != 'anchor_fn'},
+        'arm': 'B++v6-moe' if _actor_is_moe else ('B++v4/v5' if _actor_owns_aux else 'B++v2'),
+        'arm_name': ARM_NAME, 'trainer_script': 'phase2d_arm_bplusplus_v2.py', 'args': {k: v for k, v in vars(args).items() if k != 'anchor_fn'},
         'features': {
             'obs_version': args.obs_version, 'tile_channels': n_tc, 'glob_dim': n_gd,
             'actor_arch': infer_arch_v2(actor_p),
@@ -1519,7 +1529,7 @@ def main():
             'bucket_adv_norm': not args.disable_bucket_adv_norm, 'bucket_min_samples': args.bucket_min_samples,
             'grp_ema': ema, 'grp_reward_source': 'ema_target' if ema > 0.0 else 'online',
             'aux_def_coef': float(args.aux_def_coef), 'aux_hand_coef': float(args.aux_hand_coef),
-            'aux_heads_in_actor_params': False,
+            'aux_heads_in_actor_params': _actor_owns_aux,  # v4+ actors carry aux_def in actor params
             'init_bias': {'pass': args.pass_init_bias, 'riichi': args.riichi_init_bias},
             'eval_opponents': [o for o, _, _ in opps], 'arm_b_obs': armb_desc, 'champion_obs': champ_desc,
             'telemetry': list(TELEMETRY_KEYS) + ['per kyoku, learner seat, max 1 count / kyoku / type'],

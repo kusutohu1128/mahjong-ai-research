@@ -40,6 +40,8 @@ def validate_spec(spec: dict) -> None:
     if len(ids) != len(set(ids)):
         raise ValueError('Duplicate node IDs in StudySpec')
     id_set = set(ids)
+    for n in nodes:
+        validate_metric_rules(n.get('rules', []), where=f"in node '{n['id']}'")
 
     # Check transitions and cycle detection
     adj: Dict[str, Set[str]] = {nid: set() for nid in id_set}
@@ -133,6 +135,29 @@ def eval_condition(cond: Optional[dict], terminal_verdicts: Dict[str, dict]) -> 
     raise ValueError(f'Invalid condition: {cond}')
 
 
+METRIC_OPS = {
+    '<=': lambda v, t: v <= t,
+    '<': lambda v, t: v < t,
+    '>=': lambda v, t: v >= t,
+    '>': lambda v, t: v > t,
+    '==': lambda v, t: abs(v - t) < 1e-9,
+    '!=': lambda v, t: abs(v - t) >= 1e-9,
+}
+
+
+def validate_metric_rules(rules: List[dict], where: str = '') -> None:
+    """Reject unknown operators / malformed clauses when a spec is frozen (a typo must never match)."""
+    for rule in rules:
+        if 'verdict' not in rule:
+            raise ValueError(f'Rule without verdict {where}')
+        for cl in rule.get('when', []):
+            if cl.get('op') not in METRIC_OPS:
+                raise ValueError(f"Unknown metric operator {cl.get('op')!r} {where}")
+            if 'metric' not in cl or 'value' not in cl:
+                raise ValueError(f'Malformed metric clause {where}')
+            float(cl['value'])
+
+
 def evaluate_metric_rules(rules: List[dict], metrics: Dict[str, float], fallback: str = 'INCONCLUSIVE') -> Tuple[str, str]:
     """Evaluate ordered metric rules deterministically. Missing metric => INVALID."""
     for rule in rules:
@@ -145,15 +170,9 @@ def evaluate_metric_rules(rules: List[dict], metrics: Dict[str, float], fallback
             val = float(metrics[k])
             op = cl['op']
             thr = float(cl['value'])
-            if op == '<=' and not (val <= thr):
-                matched = False
-            elif op == '<' and not (val < thr):
-                matched = False
-            elif op == '>=' and not (val >= thr):
-                matched = False
-            elif op == '>' and not (val > thr):
-                matched = False
-            elif op == '==' and not (abs(val - thr) < 1e-9):
+            if op not in METRIC_OPS:
+                return 'INVALID', f'unknown_op:{op}'
+            if not METRIC_OPS[op](val, thr):
                 matched = False
         if matched:
             return rule['verdict'], rule.get('reason_code', 'rule_matched')
