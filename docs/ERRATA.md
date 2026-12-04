@@ -1,0 +1,51 @@
+# Errata and known limitations
+
+Corrections to published code and results. Entries are never removed; affected results stay published with a pointer here.
+
+## E1 (found 2026-12-04, fixed in source, affected runs NOT yet rerun): risk penalty written to RIICHI instead of TSUMOGIRI in the trainer
+
+**What was wrong.** `phase2d_arm_bplusplus_v2.py` carried its own copy of the aux_def deal-in risk penalty for "self-derived defensive opponents" (`--self-def-frac`). It penalised action index `72` with the comment `Action.TSUMOGIRI == 72`. In Mahjax 0.3.3 `TSUMOGIRI` is `71` and `72` is `RIICHI`.
+
+**Effect.** The penalty is only non-zero at own shanten >= 1, where RIICHI is not legal, so the misdirected term landed on a masked action. The actual effect is an omission: for these opponents the tsumogiri discard was never risk-penalised, while hand discards (0..33, red fives) were. In a CPU random-play check (`check_risk_decode.py --env`: 64 tables x 600 steps) TSUMOGIRI was legal in 91.4% of shanten >= 1 discard decisions, and RIICHI was legal at shanten >= 1 in 0 of 8 RIICHI-legal decisions (small sample; the rule-based argument is the main evidence). The intended "folding" opponents could therefore always discard the drawn tile unpenalised, i.e. they were weaker defenders than designed.
+
+**Not affected.** Inference-time risk adjustment (`alpha=60` etc.) in `eval_vs_mortal_libriichi.py` and `eval_ladder_mahjax.py` always used `int(Action.TSUMOGIRI)`. The evaluation protocol and all reported evaluation numbers are computed correctly for the checkpoints as trained.
+
+**Affected training runs** (every run with `self_def_frac > 0`, as recorded in each report's `args`):
+
+| Run | `self_def_frac` / `alpha` |
+| --- | --- |
+| `phase3_bplusplus_v5_local_2700s` (v5 initial 45 min) | 0.25 / 80 |
+| `phase3_bplusplus_v5_cont3h` | 0.40 / 80 |
+| `phase3_bplusplus_v5_crn_90m` | 0.20 / 60 |
+| `phase3_bplusplus_v5_crn_v2_2h` | 0.20 / 60 |
+| `phase3_v6_moe_crn_60m_colab` | 0.20 / 60 |
+| `step4_ctrl_45m`, `step4_treat_45m`, `step5_pool_45m`, `step6_pool_fcall25_45m` | 0.20 / 60 |
+
+These checkpoints were trained against a mis-specified opponent mix. Comparisons among them (all share the defect) remain internally consistent, but none of them tests the opponent design described in the text, and the size of the effect on playing strength is unknown. They have not been rerun. Runs without `--self-def-frac` (B++ v1-v4.1 and earlier) are unaffected.
+
+**Fix.** The penalty now lives in one module, `colab_mahjax_v1/risk_decode.py`, used by the trainer, the ladder and the external evaluator, with named action/feature constants asserted at import. `check_risk_decode.py` compares it with an independent reference and shows that the legacy copy differs on exactly the TSUMOGIRI and RIICHI columns.
+
+## E2: two risk-decoding implementations (fixed)
+
+The ladder and the external evaluator had separate copies. With the defaults used for every published run (`risk_alpha_sh1 = -1`, `risk_alpha_tenpai = 0`, `risk_threat_thresh = 0`) they were numerically equivalent, so no published number changes; the ladder lacked the per-shanten alpha and threshold options. Both now call `risk_decode.apply_deal_in_risk` and accept the same flags.
+
+## E3: CRN auxiliary target is not an unbiased advantage estimate (documentation corrected, behaviour unchanged by default)
+
+The module docstring claimed the estimator was "mathematically unbiased". It is not:
+
+1. Only the live wall is permuted. The opponents' true concealed hands and the dead wall are held fixed in all K worlds, so the target conditions on hidden state rather than on the acting player's information.
+2. Rollouts are greedy for all seats, not samples from the training policy.
+3. The dama branch forbids RIICHI for the branching seat for the rest of the round ("sustained dama"), which is not the value of declining riichi once under the current policy.
+
+All CRN runs published so far (`v5_crn_90m`, `v5_crn_v2_2h`, `v6_moe_crn_60m`) used this definition. A `--crn-dama-mode one_turn` option now exists; the default stays `sustained` so old commands reproduce old behaviour. A version that resamples opponent hands has not been implemented or compared.
+
+## E4: presentation issues in the 2026-12-04 update (corrected)
+
+- Two of the ten ladder comparisons were missing from the tables (`step6_pool_fcall25` vs `step4_treat`, and the intermediate `step6 it242` checkpoint vs `crnv2_2h`). All ten are now listed.
+- Bootstrap p-values were printed as `0.0000`; with 10,000 resamples the correct statement is `< 0.0001`. All ladder comparisons reuse the same 1,024 wall seeds and no multiplicity correction is applied.
+- The lead paragraph emphasised the best of four holdout numbers. The holdout was run on two checkpoints x two inference settings chosen after seeing development results; the v5 initial checkpoint was not run on it.
+- Internal ladder and external results disagree in places: `step5_pool` beats `crnv2_2h` on the ladder, but on the 400-game development set against Mortal V4 its point estimate is not better than the much earlier v5 initial checkpoint (see the December 4 update).
+
+## Open items
+
+Remaining hard-coded context indices (`ctx[:, 4..7]`, layout documented at `CTX_DIM` in `phase2_ab_trainer.py`) are unchanged. Result JSONs do not yet record the code commit, parent-checkpoint hash or cumulative lineage training time.

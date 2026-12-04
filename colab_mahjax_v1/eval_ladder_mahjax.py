@@ -29,15 +29,14 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from fast_mahjax import (  # noqa: E402
-    FAST_GLOB_DIM,
     GC_RIICHI,
     TC_GENBUTSU,
+    TC_HAND,
     TC_PASSED_AFTER_RIICHI,
     load_shanten_cache_flat,
 )
 from phase2_ab_trainer import F32, NP, kyoku_changed, masked_logits, rank_soft_labels  # noqa: E402
 from phase2d_arm_bplusplus_v2 import (  # noqa: E402
-    _RED_ROWS,
     attn_obs_dims_of,
     count_params,
     infer_arch_v2,
@@ -45,6 +44,7 @@ from phase2d_arm_bplusplus_v2 import (  # noqa: E402
     policy_fn_for,
 )
 from phase3_v4_modules import actor_trunk_v4, is_v4_actor_params  # noqa: E402
+from risk_decode import apply_deal_in_risk, cur_shanten_of  # noqa: E402
 
 TENHOU_PT = np.array([90.0, 45.0, 0.0, -135.0], dtype=np.float64)
 
@@ -55,7 +55,9 @@ def _load_pkl(path: str):
     return jax.tree_util.tree_map(lambda x: jnp.asarray(x), raw)
 
 
-def _make_logits_fn(params, risk_alpha: float):
+def _make_logits_fn(params, risk_alpha: float, risk_alpha_sh1: float = -1.0,
+                    risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0):
+    """Risk flags have the same meaning and defaults as in eval_vs_mortal_libriichi.py (shared risk_decode)."""
     n_tc, n_gd = attn_obs_dims_of(params)
     is_v4 = is_v4_actor_params(params)
     p_fn, desc = policy_fn_for(params)
@@ -64,18 +66,10 @@ def _make_logits_fn(params, risk_alpha: float):
         if is_v4 and risk_alpha > 0.0:
             lg, _, _, _, z_ten, z_deal = actor_trunk_v4(
                 p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
-            p_ten = jax.nn.sigmoid(z_ten)
-            p_deal = jax.nn.sigmoid(z_deal)
-            act = (jnp.max(p_ten, axis=-1) >= 0.0).astype(F32)
-            sh = jnp.round(o[1][:, FAST_GLOB_DIM] * 8.0)
-            aw = jnp.where(sh >= 1.0, jnp.float32(risk_alpha), 0.0) * act
-            lg = lg.at[:, 0:34].add(-aw[:, None] * p_deal)
-            lg = lg.at[:, 34:37].add(-aw[:, None] * p_deal[:, _RED_ROWS])
-            ld = st.round_state.last_draw.astype(jnp.int32)
-            ld34 = jnp.where(ld >= 34, (ld - 34) * 9 + 4, jnp.clip(ld, 0, 33))
-            p_ld = p_deal[jnp.arange(lg.shape[0]), ld34] * (ld >= 0).astype(F32)
-            lg = lg.at[:, int(Action.TSUMOGIRI)].add(-aw * p_ld)
-            return lg
+            return apply_deal_in_risk(
+                lg, z_ten, z_deal, o[1], st.round_state.last_draw,
+                alpha_sh2=risk_alpha, alpha_sh1=(risk_alpha if risk_alpha_sh1 < 0.0 else risk_alpha_sh1),
+                alpha_tenpai=risk_alpha_tenpai, threat_thresh=risk_threat_thresh)
         lg, _, _ = p_fn(p, o)
         return lg
 
@@ -83,7 +77,7 @@ def _make_logits_fn(params, risk_alpha: float):
 
 
 def _action_to_tile34(a: jnp.ndarray, st) -> jnp.ndarray:
-    """Map discard action (0..33, 34..36 red, 72 tsumogiri) -> tile type 0..33, or -1 if non-discard."""
+    """Map discard action (0..33, 34..36 red, Action.TSUMOGIRI) -> tile type 0..33, or -1 if non-discard."""
     ld = st.round_state.last_draw.astype(jnp.int32)
     ld34 = jnp.where(ld >= 34, (ld - 34) * 9 + 4, ld)
     is_norm = (a >= 0) & (a < 34)
@@ -93,13 +87,15 @@ def _action_to_tile34(a: jnp.ndarray, st) -> jnp.ndarray:
     return t34.astype(jnp.int32)
 
 
-def build_ladder_chunk(challenger_p, baseline_p, chal_alpha: float, base_alpha: float, max_steps: int = 3000):
+def build_ladder_chunk(challenger_p, baseline_p, chal_alpha: float, base_alpha: float, max_steps: int = 3000,
+                       risk_kw=None):
     import mahjax
 
     env = mahjax.make('red_4p', round_mode='half', order_points=[0, 0, 0, 0])
     obs_v = jax.vmap(obs_bundle, in_axes=(0, None))
-    chal_fn, chal_desc = _make_logits_fn(challenger_p, chal_alpha)
-    base_fn, base_desc = _make_logits_fn(baseline_p, base_alpha)
+    risk_kw = risk_kw or {}
+    chal_fn, chal_desc = _make_logits_fn(challenger_p, chal_alpha, **risk_kw)
+    base_fn, base_desc = _make_logits_fn(baseline_p, base_alpha, **risk_kw)
     same_model = (chal_desc == base_desc) and (chal_alpha == base_alpha)
 
     @jax.jit
@@ -144,14 +140,14 @@ def build_ladder_chunk(challenger_p, baseline_p, chal_alpha: float, base_alpha: 
             own_not_r = ~(gf[:, GC_RIICHI] > 0.5)
             opp_r = gf[:, GC_RIICHI + 1:GC_RIICHI + 4] > 0.5  # (Bn, 3) relative seats right/across/left
             any_opp_r = opp_r.any(-1)
-            cur_sh = jnp.round(gf[:, FAST_GLOB_DIM] * 8.0)
+            cur_sh = cur_shanten_of(gf)
             t34 = _action_to_tile34(a, st)
             is_disc = t34 >= 0
             t34_safe = jnp.clip(t34, 0, 33)
             gen_or_pass = (tf[:, :, TC_GENBUTSU:TC_GENBUTSU + 3] > 0.5) | (
                 tf[:, :, TC_PASSED_AFTER_RIICHI:TC_PASSED_AFTER_RIICHI + 3] > 0.5)
             safe_all_r = jnp.where(opp_r[:, None, :], gen_or_pass, True).all(-1)  # (Bn, 34)
-            has_safe_in_hand = ((tf[:, :, 0] > 0.0) & safe_all_r).any(-1)
+            has_safe_in_hand = ((tf[:, :, TC_HAND] > 0.0) & safe_all_r).any(-1)
             chosen_safe = safe_all_r[jnp.arange(Bn), t34_safe]
 
             nt_disc_vs_r = alive & is_me & is_disc & own_not_r & any_opp_r & (cur_sh >= 1.0)
@@ -217,6 +213,9 @@ def main():
                     help='disjoint from training eval (90M) and Mortal dev (1M)')
     ap.add_argument('--challenger-risk-alpha', type=float, default=0.0)
     ap.add_argument('--baseline-risk-alpha', type=float, default=0.0)
+    ap.add_argument('--risk-alpha-sh1', type=float, default=-1.0, help='alpha at 1-shanten (<0: same as risk alpha)')
+    ap.add_argument('--risk-alpha-tenpai', type=float, default=0.0)
+    ap.add_argument('--risk-threat-thresh', type=float, default=0.0)
     ap.add_argument('--max-steps', type=int, default=3000)
     ap.add_argument('--out-json', type=str, default='')
     args = ap.parse_args()
@@ -225,8 +224,10 @@ def main():
     chal_p = _load_pkl(args.challenger)
     base_p = _load_pkl(args.baseline)
     sc = load_shanten_cache_flat()
+    risk_kw = {'risk_alpha_sh1': args.risk_alpha_sh1, 'risk_alpha_tenpai': args.risk_alpha_tenpai,
+               'risk_threat_thresh': args.risk_threat_thresh}
     run_chunk, chal_desc, base_desc = build_ladder_chunk(
-        chal_p, base_p, args.challenger_risk_alpha, args.baseline_risk_alpha, args.max_steps)
+        chal_p, base_p, args.challenger_risk_alpha, args.baseline_risk_alpha, args.max_steps, risk_kw=risk_kw)
 
     all_probs, all_term, all_kyoku, all_cnt = [], [], [], []
     max_st = 0
@@ -275,6 +276,7 @@ def main():
                        'arch': infer_arch_v2(chal_p), 'params': count_params(chal_p)},
         'baseline': {'path': args.baseline, 'desc': base_desc, 'risk_alpha': args.baseline_risk_alpha,
                      'arch': infer_arch_v2(base_p), 'params': count_params(base_p)},
+        'risk_decode': risk_kw,
         'protocol': {'seeds': S, 'hanchans': 4 * S, 'seed_base': args.seed_base,
                      'completed_hanchans': int(term.sum()), 'max_steps_used': max_st},
         'stats': {

@@ -1,8 +1,20 @@
 """Training-Time CRN (Common Random Numbers) Branching Advantage for Riichi Mahjong (Opus Step 1).
 
-Uses Mahjax's JAX pytree states to branch critical low-S/N decisions (Riichi vs Sustained Dama,
-and Call vs Pass) across K shared unseen-wall permutations w_1..w_K, cancelling out ~90% of
-future draw luck while keeping the gradient estimator mathematically unbiased.
+Uses Mahjax's JAX pytree states to branch critical low-S/N decisions (Riichi vs Dama, and Call vs Pass)
+across K shared unseen-wall permutations w_1..w_K, so that both branches see the same future draws.
+
+Known limitations (this is a variance-reduction heuristic, NOT an unbiased advantage estimator):
+  1. Opponent hands are NOT resampled. `permute_unseen_wall` shuffles only the live wall; the true concealed
+     hands of the three opponents (and the dead wall) stay fixed in every world. The K worlds are therefore
+     draws from p(future wall | true full state), not from the acting player's posterior p(state | observation),
+     and the resulting target conditions on hidden information the policy cannot see.
+  2. Rollouts are greedy (argmax) under the current policy for all four seats, not samples of the stochastic
+     training policy.
+  3. `dama_mode='sustained'` (default, used by every run published up to 2026-12-04) forbids RIICHI for the
+     branching seat for the REST of the round, so it estimates Q(riichi) - Q(never riichi this round), which is
+     not Q(riichi) - Q(dama now) under the current policy. `dama_mode='one_turn'` forbids RIICHI only at the
+     branching decision and lets the policy riichi later.
+No controlled ablation isolates the effect of this auxiliary loss from continued training.
 
 Functions:
   - permute_unseen_wall(state, key): exact JIT/vmap-safe permutation of live wall [last_deck_ix..next_deck_ix]
@@ -92,11 +104,15 @@ def _rollout_one(env, st_init, ap, grp_t, sc, seat, key, forbid_riichi_seat=-1, 
     return r4[seat]
 
 
-def crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int = 120):
-    """Evaluate Q_CRN(RIICHI) - Q_CRN(Sustained DAMA) from a single state `st0` where RIICHI is legal.
+def crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int = 120,
+                       dama_mode: str = 'sustained'):
+    """Evaluate Q_CRN(RIICHI) - Q_CRN(DAMA) from a single state `st0` where RIICHI is legal.
+    dama_mode: 'sustained' = RIICHI forbidden for this seat until the round ends; 'one_turn' = only now.
     Returns (A_crn, se, r_R_mean, r_D_mean, deltas(K,))."""
     step_fn = functools.partial(step_skip_forced, env)
+    assert dama_mode in ('sustained', 'one_turn'), dama_mode
     seat = st0.current_player.astype(jnp.int32)
+    forbid_seat = seat if dama_mode == 'sustained' else jnp.int32(-1)
     mask0 = st0.legal_action_mask
     lg0 = _policy_logits(ap, st0, sc)
 
@@ -114,7 +130,7 @@ def crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int
         st_R, _ = step_fn(st_w, a_R, k_step)
         st_D, _ = step_fn(st_w, a_D, k_step)
         r_R = _rollout_one(env, st_R, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1, max_steps=max_steps)
-        r_D = _rollout_one(env, st_D, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=seat, max_steps=max_steps)
+        r_D = _rollout_one(env, st_D, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=forbid_seat, max_steps=max_steps)
         return r_R, r_D
 
     r_Rs, r_Ds = jax.vmap(one_world)(keys)
@@ -156,7 +172,7 @@ def crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int =
 
 def make_crn_aux_step(env, opt_a, n_crn: int = 16, K: int = 16, crn_tau: float = 0.05,
                       crn_coef: float = 0.5, crn_call_coef: float = 0.5,
-                      harvest_steps: int = 24, max_steps: int = 100):
+                      harvest_steps: int = 24, max_steps: int = 100, dama_mode: str = 'sustained'):
     """Build a JIT-compiled training-time CRN branching auxiliary update step.
     Harvests up to `n_crn` Riichi-legal and `n_crn` Call-legal states from a live
     env-state batch, evaluates K-world CRN advantages (stop_gradient), and applies
@@ -179,7 +195,8 @@ def make_crn_aux_step(env, opt_a, n_crn: int = 16, K: int = 16, crn_tau: float =
         lg0 = _policy_logits(ap, st0, sc)
         mask_D = mask0.at[_A_RIICHI].set(False)
         a_D = jnp.argmax(masked_logits(lg0, mask_D)).astype(jnp.int32)
-        a_crn, se, _, _, _ = crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K=K, max_steps=max_steps)
+        a_crn, se, _, _, _ = crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K=K, max_steps=max_steps,
+                                                  dama_mode=dama_mode)
         return a_crn, se, a_D
 
     def _eval_call_one(st0, ap, grp_t, sc, key):

@@ -96,6 +96,7 @@ from phase2b_arm_bplus import obs_dims_of  # noqa: E402
 from phase2d_arm_bplusplus_v2 import (  # noqa: E402  (B++ v2 / v3 attn, any size)
     actor_apply_v2, actor_trunk_v2, attn_obs_dims_of, aux_def_apply_v2, count_params, infer_arch_v2, is_attn_params)
 from phase3_v4_modules import actor_apply_v4, actor_trunk_v4, is_v4_actor_params  # noqa: E402  (B++ v4 def-gated actor)
+from risk_decode import apply_deal_in_risk  # noqa: E402  (shared with the trainer and the ladder)
 
 TAG = '[MJX-vs-MORTAL]'
 NUM_ACTIONS = int(Action.NUM_ACTION)  # 87
@@ -617,7 +618,6 @@ class MahjaxPolicy:
         r_alpha_sh1 = float(risk_alpha if risk_alpha_sh1 < 0.0 else risk_alpha_sh1)
         r_alpha_tp = float(risk_alpha_tenpai)
         r_thresh = float(risk_threat_thresh)
-        red_idx = jnp.array([4, 13, 22], dtype=jnp.int32)
 
         def _decide(params, pub, sc):
             tf, gf = jax.vmap(lambda p: obs1(state_from_pub(p), sc))(pub)
@@ -635,20 +635,9 @@ class MahjaxPolicy:
             else:
                 logits, _, _ = actor_apply(params, tf, gf)
             if use_risk and z_deal is not None:
-                p_ten = jax.nn.sigmoid(z_ten)  # (B, 3)
-                p_deal = jax.nn.sigmoid(z_deal)  # (B, 34)
-                max_ten = jnp.max(p_ten, axis=-1)  # (B,)
-                active = (max_ten >= r_thresh).astype(jnp.float32)
-                cur_sh = jnp.round(gf[:, 43] * 8.0)  # cur_shanten
-                a_w = jnp.where(cur_sh >= 2.0, r_alpha, jnp.where(cur_sh >= 1.0, r_alpha_sh1, r_alpha_tp)) * active  # (B,)
-                # Apply calibrated deal-in penalty to discards 0..33, red5 34..36, and tsumogiri 72
-                logits = logits.at[:, 0:34].add(-a_w[:, None] * p_deal)
-                logits = logits.at[:, 34:37].add(-a_w[:, None] * p_deal[:, red_idx])
-                ld = pub['last_draw'].astype(jnp.int32)
-                ld34 = jnp.where(ld >= 34, (ld - 34) * 9 + 4, jnp.clip(ld, 0, 33))
-                ld_valid = (ld >= 0).astype(jnp.float32)
-                p_ld = p_deal[jnp.arange(p_deal.shape[0]), ld34] * ld_valid
-                logits = logits.at[:, int(Action.TSUMOGIRI)].add(-a_w * p_ld)
+                logits = apply_deal_in_risk(
+                    logits, z_ten, z_deal, gf, pub['last_draw'],
+                    alpha_sh2=r_alpha, alpha_sh1=r_alpha_sh1, alpha_tenpai=r_alpha_tp, threat_thresh=r_thresh)
             ml = masked_logits(logits, pub['legal_action_mask'])
             return jnp.argmax(ml, axis=-1).astype(jnp.int32), ml
 

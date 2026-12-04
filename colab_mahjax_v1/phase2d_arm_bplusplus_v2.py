@@ -76,6 +76,8 @@ from fast_mahjax import (  # noqa: E402
     PC_OPP_CAN_WIN,
     PC_OPP_HAND,
     RIVER_TOK_DIM,
+    TC_DORA,
+    TC_TARGET,
     RIVER_TOKENS,
     apply_sym18,
     apply_sym18_priv,
@@ -92,6 +94,7 @@ from fast_mahjax import (  # noqa: E402
     step_skip_forced,
     sym18_tok_tile_id,
 )
+from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
 from phase2_ab_trainer import (  # noqa: E402
     F16,
     F32,
@@ -113,7 +116,9 @@ ATTN_HEADS = 4
 ATTN_DK = 16
 NON_TILE_ACTION_START = 71  # actions 71..86 are invariant under the 18x group
 N_NON_TILE_ACTIONS = NUM_ACTIONS - NON_TILE_ACTION_START  # 16
-_RED_ROWS = jnp.array([4, 13, 22])
+_RED_ROWS = jnp.array(RED_ROWS)
+SELF_DEF_THREAT_THRESH = 0.25  # self-derived defensive opponent: min max_k P(opp k tenpai)
+assert (TC_DORA, TC_TARGET) == (3, 17), (TC_DORA, TC_TARGET)
 
 # obs versions: every version's (tile, glob) input is a PREFIX of the v4 observation (v4 tile == v3 tile,
 # v4 glob = v3 glob + 8 open-yaku dims), so ONE fast_observe_v4 pass serves v1/v2/v3/v4 actors by slicing.
@@ -633,17 +638,10 @@ def build(args):
                 mask_opp_cur = mask[B_self:]
                 if use_self_def and zd_o is not None:
                     # Self-derived defensive opponent (Opus #4): PFSP snapshot + aux_def risk penalty on non-tenpai
-                    p_ten_o = jax.nn.sigmoid(zt_o)
-                    p_deal_o = jax.nn.sigmoid(zd_o)
-                    act_o = (jnp.max(p_ten_o, axis=-1) >= 0.25).astype(F32)
-                    sh_o = jnp.round(o_opp[1][:, 43] * 8.0)
-                    aw_o = jnp.where((anc_o == 3) & (sh_o >= 1.0), self_def_alpha, 0.0) * act_o
-                    lg_o = lg_o.at[:, 0:34].add(-aw_o[:, None] * p_deal_o)
-                    lg_o = lg_o.at[:, 34:37].add(-aw_o[:, None] * p_deal_o[:, _RED_ROWS])
-                    ld_o = st.round_state.last_draw[B_self:].astype(jnp.int32)
-                    ld34_o = jnp.where(ld_o >= 34, (ld_o - 34) * 9 + 4, jnp.clip(ld_o, 0, 33))
-                    p_ld_o = p_deal_o[jnp.arange(B_opp), ld34_o] * (ld_o >= 0).astype(F32)
-                    lg_o = lg_o.at[:, 72].add(-aw_o * p_ld_o)  # Action.TSUMOGIRI == 72
+                    lg_o = apply_deal_in_risk(
+                        lg_o, zt_o, zd_o, o_opp[1], st.round_state.last_draw[B_self:],
+                        alpha_sh2=self_def_alpha, alpha_sh1=self_def_alpha, alpha_tenpai=0.0,
+                        threat_thresh=SELF_DEF_THREAT_THRESH, row_mask=(anc_o == 3))
                 if use_self_sel_riichi:
                     # Zero-base selective-riichi decode variant: dama on bad-wait yaku tenpai
                     suppress_r = (anc_o == 4) & (o_opp[1][:, GC_BAD_WAIT] > 0.5) & (o_opp[1][:, GC_HAS_NONRIICHI_YAKU] > 0.5)
@@ -653,7 +651,7 @@ def build(args):
                     # Zero-base yaku-confirmed (+ optional dora>=min_dora) call boost decode variant
                     tgt_raw = st.round_state.target[B_self:].astype(jnp.int32)
                     post_dora = (jnp.round(o_opp[1][:, GC_OWN_DORA] * 8.0)
-                                 + (o_opp[0][:, :, 17] * o_opp[0][:, :, 3]).sum(-1)
+                                 + (o_opp[0][:, :, TC_TARGET] * o_opp[0][:, :, TC_DORA]).sum(-1)
                                  + (tgt_raw >= 34).astype(F32))
                     dora_ok = post_dora >= jnp.float32(self_yaku_call_min_dora - 0.01)
                     boost_c = ((anc_o == 5) & (o_opp[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) & dora_ok).astype(F32) * self_yaku_call_boost
@@ -1120,6 +1118,9 @@ def parse_args(argv=None):
     ap.add_argument('--crn-k', type=int, default=16, help='number of CRN unseen-wall rollouts per state')
     ap.add_argument('--crn-tau', type=float, default=0.05, help='temperature for sigmoid(A_crn / tau) soft BCE target')
     ap.add_argument('--crn-coef', type=float, default=0.5, help='weight for Riichi vs Dama CRN BCE loss')
+    ap.add_argument('--crn-dama-mode', choices=('sustained', 'one_turn'), default='sustained',
+                    help='dama branch forbids RIICHI for the rest of the round (sustained; all runs up to 2026-12-04; '
+                         'biased, see crn_branch_module docstring) or only at the branching decision (one_turn)')
     ap.add_argument('--crn-call-coef', type=float, default=0.5, help='weight for Call vs Pass CRN BCE loss')
     # ---- Phase 3 v6: Situation-Routed Soft-MoE (Option 1, opt-in) ----
     ap.add_argument('--use-v6-moe', action='store_true',
@@ -1326,7 +1327,8 @@ def main():
         from crn_branch_module import make_crn_aux_step
         crn_step_fn = make_crn_aux_step(
             fns['env'], fns['opt_a'], n_crn=args.crn_n, K=args.crn_k,
-            crn_tau=args.crn_tau, crn_coef=args.crn_coef, crn_call_coef=args.crn_call_coef)
+            crn_tau=args.crn_tau, crn_coef=args.crn_coef, crn_call_coef=args.crn_call_coef,
+            dama_mode=args.crn_dama_mode)
         crn_tmp = crn_step_fn(_copy_tree(actor_p), _copy_tree(aos), grp_p, sc, c_tmp[0], wk, jnp.float32(1.0))
         jax.block_until_ready(crn_tmp)
         del crn_tmp
