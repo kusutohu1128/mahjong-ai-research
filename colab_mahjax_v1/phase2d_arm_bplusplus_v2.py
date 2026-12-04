@@ -60,11 +60,13 @@ from fast_mahjax import (  # noqa: E402
     FAST_GLOB_DIM_V3,
     FAST_GLOB_DIM_V4,
     FAST_GLOB_DIM_V5,
+    FAST_GLOB_DIM_V6,
     FAST_TILE_CHANNELS,
     FAST_TILE_CHANNELS_V2,
     FAST_TILE_CHANNELS_V3,
     FAST_TILE_CHANNELS_V4,
     FAST_TILE_CHANNELS_V5,
+    FAST_TILE_CHANNELS_V6,
     FAST_GLOB_DIM,
     FAST_GLOB_DIM_V2,
     GC_BAD_WAIT,
@@ -88,6 +90,7 @@ from fast_mahjax import (  # noqa: E402
     fast_observe_v3,
     fast_observe_v4,
     fast_observe_v5,
+    fast_observe_v6,
     init_single_with_context,
     load_shanten_cache_flat,
     rel_ids_for_tokens,
@@ -95,7 +98,9 @@ from fast_mahjax import (  # noqa: E402
     sym18_tok_tile_id,
 )
 from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
-from provenance_meta import git_provenance, lineage_provenance, mahjax_provenance, sha256_file  # noqa: E402
+from call_shanten import GUARD_MODES, call_shanten_table, guard_blocked_from_table  # noqa: E402
+from provenance_meta import (git_provenance, lineage_provenance, mahjax_provenance, module_sha256s,  # noqa: E402
+                             sha256_file)
 from phase2_ab_trainer import (  # noqa: E402
     CTX_DEALER,
     CTX_HONBA,
@@ -129,12 +134,14 @@ assert (TC_DORA, TC_TARGET) == (3, 17), (TC_DORA, TC_TARGET)
 
 # obs versions: every version's (tile, glob) input is a PREFIX of the v4 observation (v4 tile == v3 tile,
 # v4 glob = v3 glob + 8 open-yaku dims), so ONE fast_observe_v4 pass serves v1/v2/v3/v4 actors by slicing.
+# v5 / v6 extend the glob prefix chain (60 / 68 dims); the bundle is v5 unless some actor needs v6 (obs_bundle).
 OBS_VERSIONS = {
     'v1': ((lambda st, sc: fast_observe(st)), FAST_TILE_CHANNELS, FAST_GLOB_DIM),
     'v2': (fast_observe_v2, FAST_TILE_CHANNELS_V2, FAST_GLOB_DIM_V2),
     'v3': (fast_observe_v3, FAST_TILE_CHANNELS_V3, FAST_GLOB_DIM_V3),
     'v4': (fast_observe_v4, FAST_TILE_CHANNELS_V4, FAST_GLOB_DIM_V4),
     'v5': (fast_observe_v5, FAST_TILE_CHANNELS_V5, FAST_GLOB_DIM_V5),
+    'v6': (fast_observe_v6, FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6),
 }
 OBS_DIMS = {k: (tc, gd) for k, (_, tc, gd) in OBS_VERSIONS.items()}
 OBS_BY_DIMS = {v: k for k, v in OBS_DIMS.items()}
@@ -308,10 +315,22 @@ def aux_hand_apply_v2(p, x):
 # ======================================================================================
 # Observation bundle + policy adapters
 # ======================================================================================
-def obs_bundle(state, sc):
+def bundle_glob_dim(*glob_dims) -> int:
+    """Static glob width of the obs bundle serving actors with these glob dims: v5 (60) unless one needs v6 (68)."""
+    return FAST_GLOB_DIM_V6 if max(glob_dims, default=0) > FAST_GLOB_DIM_V5 else FAST_GLOB_DIM_V5
+
+
+def actor_glob_dim(params) -> int:
+    """glob_feat width an actor checkpoint consumes (attention or MLP actor)."""
+    return attn_obs_dims_of(params)[1] if is_attn_params(params) else obs_dims_of(params)[1]
+
+
+def obs_bundle(state, sc, glob_dim: int = FAST_GLOB_DIM_V5):
     """(tf v5 (34,42), gf v5 (60,), tok_feat (96,31), tok_tile_id (96,), tok_valid (96,)) -- all public.
-    v1/v2/v3/v4 actors read prefixes of (tf, gf); bit-identical to their own obs."""
-    tf, gf = fast_observe_v5(state, sc)
+    v1/v2/v3/v4 actors read prefixes of (tf, gf); bit-identical to their own obs. ``glob_dim`` (static) =
+    FAST_GLOB_DIM_V6 returns the v6 glob (68,) instead, whose first 60 dims are bit-identical to v5."""
+    assert glob_dim in (FAST_GLOB_DIM_V5, FAST_GLOB_DIM_V6), glob_dim
+    tf, gf = (fast_observe_v6 if glob_dim == FAST_GLOB_DIM_V6 else fast_observe_v5)(state, sc)
     tok, tid, tv = fast_observe_river_tokens(state)
     return tf, gf, tok, tid, tv
 
@@ -366,20 +385,46 @@ def build(args):
     use_self_def = use_v4_actor and B_opp > 0 and self_def_frac > 0.0
     use_anchor = args.anchor_fn is not None and B_opp > 0 and args.anchor_frac > 0.0
     self_sel_riichi_frac = float(getattr(args, 'self_sel_riichi_frac', 0.0))
-    use_self_sel_riichi = (args.obs_version == 'v5') and B_opp > 0 and self_sel_riichi_frac > 0.0
+    use_self_sel_riichi = (args.obs_version in ('v5', 'v6')) and B_opp > 0 and self_sel_riichi_frac > 0.0
     self_yaku_call_frac = float(getattr(args, 'self_yaku_call_frac', 0.0))
     self_yaku_call_boost = float(getattr(args, 'self_yaku_call_boost', 2.0))
     self_yaku_call_min_dora = float(getattr(args, 'self_yaku_call_min_dora', 0.0))
-    use_self_yaku_call = (args.obs_version == 'v5') and B_opp > 0 and self_yaku_call_frac > 0.0
+    use_self_yaku_call = (args.obs_version in ('v5', 'v6')) and B_opp > 0 and self_yaku_call_frac > 0.0
     use_any_anc_mode = use_anchor or use_def_anchor or use_self_def or use_self_sel_riichi or use_self_yaku_call
     fix_boundary_ood = bool(getattr(args, 'fix_boundary_ood', False))
     force_yaku_call_frac = float(getattr(args, 'force_yaku_call_frac', 0.0))
     use_force_yaku_call = B_self > 0 and force_yaku_call_frac > 0.0
     if use_force_yaku_call:
-        assert args.obs_version == 'v5', '--force-yaku-call-frac requires --obs-version v5 (GC_CALL_CONFIRMS_YAKU)'
+        assert args.obs_version in ('v5', 'v6'), '--force-yaku-call-frac requires --obs-version v5/v6 (GC_CALL_CONFIRMS_YAKU)'
     from mahjax.common.action import Action
     _call_mask_87 = jnp.zeros((NUM_ACTIONS,), dtype=bool).at[int(Action.PON):int(Action.CHI_R_RED) + 1].set(True)
+    # anc 5 yaku-call boost: PON / CHI only (an open kan never confirms a new yaku and costs a tile of shape)
+    _ponchi_acts = (int(Action.PON), int(Action.PON_RED), int(Action.CHI_L), int(Action.CHI_L_RED), int(Action.CHI_M),
+                    int(Action.CHI_M_RED), int(Action.CHI_R), int(Action.CHI_R_RED))
+    assert _ponchi_acts == (75, 76, 78, 79, 80, 81, 82, 83) and int(Action.OPEN_KAN) == 77, _ponchi_acts
+    _ponchi_mask_87 = jnp.zeros((NUM_ACTIONS,), dtype=bool).at[jnp.asarray(_ponchi_acts)].set(True)
     _a_pass = int(Action.PASS)
+    guard_mode = str(getattr(args, 'train_call_shanten_guard', 'off'))
+    assert guard_mode in GUARD_MODES, guard_mode
+    cs_table_v = jax.vmap(call_shanten_table, in_axes=(0, None))
+
+    def call_guard_masks(st, sc):
+        """-> (eff_mask (B, 87), nonadv (B, 87)). ``nonadv`` = legal calls that neither lower the normal-form
+        shanten nor keep tenpai ('advance_or_tenpai' blocked set on the RAW mask, telemetry); ``eff_mask`` = the
+        raw legal mask minus the active --train-call-shanten-guard set (== raw mask when 'off'). PASS is never
+        removed, so a node never loses all legal actions."""
+        m = st.legal_action_mask
+        cur, after, legal = cs_table_v(st, sc)
+        nonadv = guard_blocked_from_table(cur, after, legal, m, 'advance_or_tenpai')
+        if guard_mode == 'off':
+            return m, nonadv
+        blocked = nonadv if guard_mode == 'advance_or_tenpai' else guard_blocked_from_table(cur, after, legal, m, guard_mode)
+        return m & ~blocked, nonadv
+
+    def guarded_mask(st, sc):
+        if guard_mode == 'off':
+            return st.legal_action_mask
+        return call_guard_masks(st, sc)[0]
     _a_riichi = int(Action.RIICHI)
     anchor_fn = args.anchor_fn
     n_tc, n_gd = OBS_DIMS[args.obs_version]
@@ -406,7 +451,8 @@ def build(args):
     env_single = mahjax.make('red_4p', round_mode='single', order_points=[0, 0, 0, 0])
     step_train = jax.vmap(functools.partial(step_skip_forced, env_single))
     step_half = jax.vmap(functools.partial(step_skip_forced, env_half))
-    obs_v = jax.vmap(obs_bundle, in_axes=(0, None))
+    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)),
+                     in_axes=(0, None))
     priv_v = jax.vmap(fast_observe_privileged)
     ctx_v = jax.vmap(ctx_of)
     grp_value_v = jax.vmap(grp_value, in_axes=(None, 0))
@@ -486,7 +532,7 @@ def build(args):
             ek, k_step, k_rst = jax.random.split(ek, 3)
             pk, k_act = jax.random.split(pk)
             lg, _, _ = our_apply(actor_p, obs_v(st, sc))
-            a = jax.random.categorical(k_act, masked_logits(lg, st.legal_action_mask))
+            a = jax.random.categorical(k_act, masked_logits(lg, guarded_mask(st, sc)))
             st_n, _ = step_half(st, a, jax.random.split(k_step, Bs))
             done = st_n.terminated
             newk = kyoku_changed(st, st_n) & (sd['nslot'] < MAX_SLOTS)
@@ -620,7 +666,10 @@ def build(args):
             ek, k_step, k_seat, k_anc = jax.random.split(ek, 4)
             pk, k_act, k_opp, k_an = jax.random.split(pk, 4)
             o = obs_v(st, sc)
-            mask = st.legal_action_mask
+            # every seat (learner, PFSP snapshot, anchors) acts on the guarded mask; it is also what traj stores, so
+            # PPO's log-softmax / entropy are taken over exactly the action set the behaviour policy sampled from
+            mask, nonadv_m = call_guard_masks(st, sc)
+            guard_cut = (mask != st.legal_action_mask).any(-1)
             cpl = st.current_player.astype(jnp.int32)
             lg, _, h, x, _, _ = our_trunk_full(ap, o)
             ml = masked_logits(lg, mask)
@@ -628,7 +677,7 @@ def build(args):
             # Telemetry & optional forced yaku-call exploration (in B_self only, GAE-cut at step t0)
             call_m = mask & _call_mask_87[None, :]
             can_call = (~st.terminated) & mask[:, _a_pass] & call_m.any(-1)
-            yaku_ok = can_call & (o[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) if args.obs_version == 'v5' else jnp.zeros((B,), bool)
+            yaku_ok = can_call & (o[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) if args.obs_version in ('v5', 'v6') else jnp.zeros((B,), bool)
             vol_yaku_call = yaku_ok & (a != _a_pass)
             forced = jnp.zeros((B,), bool)
             if use_force_yaku_call:
@@ -663,7 +712,7 @@ def build(args):
                                  + (tgt_raw >= 34).astype(F32))
                     dora_ok = post_dora >= jnp.float32(self_yaku_call_min_dora - 0.01)
                     boost_c = ((anc_o == 5) & (o_opp[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) & dora_ok).astype(F32) * self_yaku_call_boost
-                    lg_o = lg_o + boost_c[:, None] * _call_mask_87.astype(F32)[None, :]
+                    lg_o = lg_o + boost_c[:, None] * _ponchi_mask_87.astype(F32)[None, :]
                 a_o = jax.random.categorical(k_opp, masked_logits(lg_o, mask_opp_cur))
                 is_seat = cpl[B_self:] == lseat[B_self:]
                 is_l = opp_live | is_seat
@@ -680,6 +729,10 @@ def build(args):
                 a = a.at[B_self:].set(jnp.where(is_l, a[B_self:], a_o))
                 learner = learner.at[B_self:].set(is_l)
             logp = jnp.take_along_axis(jax.nn.log_softmax(ml, -1), a[:, None], 1)[:, 0]
+            # call telemetry on the RAW legal mask: chosen chi / pon / open kan, and whether it was non-advancing
+            is_call_a = (~st.terminated) & (a >= int(Action.PON)) & (a <= int(Action.CHI_R_RED))
+            nonadv_a = is_call_a & jnp.take_along_axis(nonadv_m, a[:, None], 1)[:, 0]
+            anc5_seat = (anc == 5) & ~learner
             sp = priv_v(st)
             tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok': o[2].astype(F16), 'tid': o[3].astype(jnp.int8),
                   'tv': o[4] > 0.5, 'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
@@ -699,6 +752,10 @@ def build(args):
             tr['anc_dec'] = is_any_anc & learner
             tr['yaku_opps'] = yaku_ok & learner
             tr['yaku_vol_calls'] = vol_yaku_call & learner
+            tr['lrn_call'], tr['lrn_nonadv'] = is_call_a & learner, nonadv_a & learner
+            tr['anc5_call'], tr['anc5_nonadv'] = is_call_a & anc5_seat, nonadv_a & anc5_seat
+            tr['guard_cut'] = guard_cut & ~st.terminated
+            tr['guard_empty'] = st.legal_action_mask.any(-1) & ~mask.any(-1)
             pidx = ar + B * (uses % pool_mult)
             st_o = tree_where(done, tree_take(pool, pidx), st_n)
             ctxb = jnp.where(done[:, None], pool_ctx[pidx], ctxb)
@@ -718,6 +775,8 @@ def build(args):
         v4_last = values_all_seats(ap, cp, st, sc)
         traj['end_cp'] = st.current_player.astype(jnp.int32)
         yop = traj['yaku_opps'].astype(F32).sum()
+        n_lc, n_ln = traj['lrn_call'].astype(F32).sum(), traj['lrn_nonadv'].astype(F32).sum()
+        n_ac, n_an = traj['anc5_call'].astype(F32).sum(), traj['anc5_nonadv'].astype(F32).sum()
         stats = {'episodes': traj['done'].sum(), 'learner_frac': traj['lrn'].astype(F32).mean(),
                  'forced_calls': traj['forced'].astype(F32).sum(),
                  'yaku_call_opps': yop,
@@ -725,8 +784,13 @@ def build(args):
                  'late_ctx_frac': pool_late.astype(F32).mean(), 'late_resets': traj['late_rst'].sum(),
                  'opp_r_sum': traj['opp_r'].sum(), 'opp_eps': traj['opp_done'].sum(),
                  'anchor_r_sum': traj['anc_r'].sum(), 'anchor_eps': traj['anc_done'].sum(),
-                 'anchor_learner_frac': traj['anc_dec'].astype(F32).sum() / jnp.maximum(traj['lrn'].sum(), 1)}
-        for k in ('opp_r', 'opp_done', 'anc_r', 'anc_done', 'anc_dec', 'late_rst', 'yaku_opps', 'yaku_vol_calls'):
+                 'anchor_learner_frac': traj['anc_dec'].astype(F32).sum() / jnp.maximum(traj['lrn'].sum(), 1),
+                 'lrn_calls': n_lc, 'lrn_nonadv_calls': n_ln, 'lrn_nonadv_call_rate': n_ln / jnp.maximum(n_lc, 1.0),
+                 'anc5_calls': n_ac, 'anc5_nonadv_calls': n_an, 'anc5_nonadv_call_rate': n_an / jnp.maximum(n_ac, 1.0),
+                 'guard_cut_nodes': traj['guard_cut'].astype(F32).sum(),
+                 'guard_empty_rows': traj['guard_empty'].astype(F32).sum()}
+        for k in ('opp_r', 'opp_done', 'anc_r', 'anc_done', 'anc_dec', 'late_rst', 'yaku_opps', 'yaku_vol_calls',
+                  'lrn_call', 'lrn_nonadv', 'anc5_call', 'anc5_nonadv', 'guard_cut', 'guard_empty'):
             del traj[k]
         return (st, ctxb, lseat, anc, env_key, pol_key), traj, v4_last, stats
 
@@ -937,6 +1001,7 @@ def build(args):
         'values_all_seats': values_all_seats,
         'opt_a': opt_a, 'opt_c': opt_c, 'grp_opt': grp_opt, 'env': env_single,
         'B_opp': B_opp, 'B_self': B_self, 'use_anchor': use_anchor, 'use_dup': use_dup,
+        'ponchi_mask': _ponchi_mask_87, 'call_guard_masks': call_guard_masks, 'guard_mode': guard_mode,
     }
 
 
@@ -951,8 +1016,21 @@ def build_eval(args):
     from phase2c_arm_bplusplus import TELEMETRY_KEYS
 
     env_eval = mahjax.make('red_4p', round_mode='half', order_points=[0, 0, 0, 0])
-    obs_v = jax.vmap(obs_bundle, in_axes=(0, None))
     n_tc, n_gd = OBS_DIMS[args.obs_version]
+    guard_mode = str(getattr(args, 'train_call_shanten_guard', 'off'))
+    assert guard_mode in GUARD_MODES, guard_mode
+    cs_table_v = jax.vmap(call_shanten_table, in_axes=(0, None))
+
+    def our_mask(st, sc):
+        """OUR seat's legal mask under --train-call-shanten-guard (the evaluated policy = trained policy + guard);
+        the reference opponents always play their raw legal mask."""
+        m = st.legal_action_mask
+        if guard_mode == 'off':
+            return m
+        cur, after, legal = cs_table_v(st, sc)
+        return m & ~guard_blocked_from_table(cur, after, legal, m, guard_mode)
+    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)),
+                     in_axes=(0, None))
 
     def our_apply(ap, o):
         if getattr(args, 'use_v4_actor', False):
@@ -978,7 +1056,7 @@ def build_eval(args):
                 mask = st.legal_action_mask
                 o = obs_v(st, sc)
                 lg, _, _ = our_apply(actor_p, o)
-                ours = jnp.argmax(masked_logits(lg, mask), -1)
+                ours = jnp.argmax(masked_logits(lg, our_mask(st, sc)), -1)
                 if opp == 'shanten':
                     theirs = jax.vmap(shanten_greedy_action)(jax.vmap(env_eval.observe)(st), mask)
                 elif opp == 'v2':
@@ -1040,7 +1118,8 @@ def parse_args(argv=None):
     ap.add_argument('--prng-impl', choices=['rbg', 'threefry2x32', 'unsafe_rbg'], default='rbg')
     ap.add_argument('--obs-version', choices=sorted(OBS_VERSIONS), default=DEFAULT_OBS_VERSION,
                     help='tile/glob prefix of the v4 obs fed to OUR actor (river tokens always on); '
-                         'v4 = v3 + 8 open-yaku / dora glob dims')
+                         'v4 = v3 + 8 open-yaku / dora glob dims; v6 = v5 + 8 call-shanten glob dims '
+                         '(a v5 --resume-dir parent is zero-row upgraded, exact warm start)')
     ap.add_argument('--disable-sym18', action='store_true')
     ap.add_argument('--disable-pfsp', action='store_true')
     ap.add_argument('--disable-bucket-adv-norm', action='store_true')
@@ -1154,6 +1233,10 @@ def parse_args(argv=None):
                     help='logit boost added to legal calls on GC_CALL_CONFIRMS_YAKU for --self-yaku-call-frac')
     ap.add_argument('--self-yaku-call-min-dora', type=float, default=0.0,
                     help='min post-call dora+red count required for --self-yaku-call-frac boost (0 = any yaku call)')
+    ap.add_argument('--train-call-shanten-guard', choices=GUARD_MODES, default='off',
+                    help='remove non-advancing chi / pon / open kan (call_shanten.call_guard_blocked) from the legal '
+                         'mask of EVERY seat in collect / side_run and of our seat in the periodic evaluation; the '
+                         'guarded mask is stored in traj, so PPO logp / entropy use the same action set. off = legacy')
     ap.add_argument('--adaptive-kl-max-lr', type=float, default=6e-4,
                     help='upper bound on cur_lr when --adaptive-kl-target > 0 (default 6e-4; set e.g. 2e-4 on resume)')
     args = ap.parse_args(argv)
@@ -1182,11 +1265,32 @@ def load_actor_checkpoint(path, label):
     return p, fn, desc
 
 
-def load_resume_tree(path, ref, label):
-    """Load a pickled param tree and match it EXACTLY (structure + shapes) to the freshly initialised `ref`,
-    casting every leaf to the reference dtype."""
-    with open(path, 'rb') as f:
-        raw = pickle.load(f)
+def upgrade_actor_glob_dim(raw_actor, target_n_gd: int):
+    """Zero-row-extend ``glob_in.w`` / ``glob_mlp.w`` of an actor from its glob dim to ``target_n_gd`` (e.g. v5 60 -> v6 68).
+
+    These two dense layers are the ONLY consumers of glob_feat in actor v2 / v4 (``aux_def``, defensive gates, heads
+    read the trunk), and every obs version's glob is a prefix of the next, so the appended inputs meet exactly-zero
+    weights: logits, V_pub, h, z_ten, z_deal equal the parent's at step 0 (verified bit-exact in check_call_shanten.py).
+    Critic / GRP shapes do not depend on glob_dim. v6 Soft-MoE actors are refused: their router LayerNorm spans
+    [glob | pooled], so extra inputs would change its statistics."""
+    n_old = int(np.shape(raw_actor['glob_in']['w'])[0])
+    if n_old == target_n_gd:
+        return raw_actor
+    if n_old > target_n_gd:
+        raise ValueError(f'actor glob dim {n_old} > target {target_n_gd}: cannot shrink')
+    if 'moe_router' in raw_actor:
+        raise ValueError('glob-dim upgrade of a v6 Soft-MoE actor is not zero-loss (router LayerNorm over glob dims)')
+    out = dict(raw_actor)
+    for k in ('glob_in', 'glob_mlp'):
+        w = np.asarray(raw_actor[k]['w'])
+        assert w.shape[0] == n_old, (k, w.shape, n_old)
+        out[k] = {**raw_actor[k], 'w': np.concatenate([w, np.zeros((target_n_gd - n_old, w.shape[1]), w.dtype)])}
+    return out
+
+
+def match_resume_tree(raw, ref, label):
+    """Match a param tree EXACTLY (structure + shapes) to the freshly initialised `ref`, casting every leaf to the
+    reference dtype."""
     ref_def, got_def = jax.tree_util.tree_structure(ref), jax.tree_util.tree_structure(raw)
     assert ref_def == got_def, f'{label}: tree structure mismatch\n  expected {ref_def}\n  got      {got_def}'
     ref_l, got_l = jax.tree_util.tree_leaves(ref), jax.tree_util.tree_leaves(raw)
@@ -1194,6 +1298,13 @@ def load_resume_tree(path, ref, label):
         assert tuple(np.shape(g)) == tuple(r.shape), f'{label}: leaf {i} shape {np.shape(g)} != expected {r.shape}'
     leaves = [jnp.asarray(np.asarray(g), dtype=r.dtype) for r, g in zip(ref_l, got_l)]
     return jax.tree_util.tree_unflatten(ref_def, leaves)
+
+
+def load_resume_tree(path, ref, label):
+    """Load a pickled param tree and match it EXACTLY to `ref` (see match_resume_tree)."""
+    with open(path, 'rb') as f:
+        raw = pickle.load(f)
+    return match_resume_tree(raw, ref, label)
 
 
 def save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t, subdir: str = ''):
@@ -1226,6 +1337,7 @@ def main():
     # Captured before training: the code / parent checkpoint actually used, even if files change mid-run.
     provenance = {'git': git_provenance(_HERE), 'script_sha256': sha256_file(__file__),
                   'risk_decode_sha256': sha256_file(_HERE / 'risk_decode.py'),
+                  'module_sha256s': module_sha256s(_HERE),
                   'mahjax': mahjax_provenance('red_4p', ['half', 'single']),
                   'lineage': lineage_provenance(args.resume_dir, 0.0)}
     print(f'{TAG} devices={jax.devices()} jax={jax.__version__} mahjax={getattr(mahjax, "__version__", "?")}', flush=True)
@@ -1236,6 +1348,7 @@ def main():
     champ_p, champ_fn, champ_desc = load_actor_checkpoint(args.arm_bplus_params, 'previous champion')
     anc_p, anc_fn, anc_desc = load_actor_checkpoint(args.anchor_params, 'anchor')
     args.anchor_fn = anc_fn
+    args.bundle_glob_dim = bundle_glob_dim(n_gd, *(actor_glob_dim(p) for p in (armb_p, champ_p, anc_p) if p is not None))
     print(f'{TAG} args={json.dumps({k: v for k, v in vars(args).items() if k != "anchor_fn"})}', flush=True)
 
     fns = build(args)
@@ -1268,18 +1381,23 @@ def main():
     if args.resume_dir:
         rd = Path(args.resume_dir)
         raw_actor = _load_pickle_tree(rd / CKPT_FILES[0])
+        n_gd_parent = int(np.shape(raw_actor['glob_in']['w'])[0])
+        if n_gd_parent != n_gd:
+            raw_actor = upgrade_actor_glob_dim(raw_actor, n_gd)
+            print(f'{TAG} UPGRADED parent actor glob dim {n_gd_parent} -> {n_gd} (zero rows in glob_in / glob_mlp: '
+                  f'step-0 outputs identical to the parent)', flush=True)
         if args.use_v6_moe:
             from phase3_moe_modules import is_v6_moe_params, upgrade_v4_to_v6_moe
             if is_v6_moe_params(raw_actor):
                 actor_p = raw_actor
                 print(f'{TAG} RESUMED existing v6-MoE actor from {rd}', flush=True)
             else:
-                v4_loaded = load_resume_tree(rd / CKPT_FILES[0], actor_p, 'actor')
+                v4_loaded = match_resume_tree(raw_actor, actor_p, 'actor')
                 actor_p = upgrade_v4_to_v6_moe(
                     v4_loaded, jax.random.fold_in(k_a, 99), n_experts=4, n_expert_blocks=2, perturb_std=1e-3)
                 print(f'{TAG} UPGRADED v4/v5 actor from {rd} -> v6 Soft-MoE (4 experts, zero-loss warm-start)', flush=True)
         else:
-            actor_p = load_resume_tree(rd / CKPT_FILES[0], actor_p, 'actor')  # NO init-bias override on resume
+            actor_p = match_resume_tree(raw_actor, actor_p, 'actor')  # NO init-bias override on resume
         critic_p = load_resume_tree(rd / CKPT_FILES[1], critic_p, 'critic')
         grp_p = load_resume_tree(rd / CKPT_FILES[2], grp_p, 'grp')
         has_t = (rd / CKPT_FILES[3]).exists()
@@ -1387,7 +1505,8 @@ def main():
     history, evals_log = [], []
     train_sec, it = 0.0, 0
     tot = {'decisions': 0, 'learner_decisions': 0, 'episodes': 0, 'side_hanchans': 0, 'snapshots': 0,
-           'anchor_eps': 0, 'anchor_r_sum': 0.0, 'late_resets': 0, 'late_ctx_frac_sum': 0.0, 'ckpt_saves': 0}
+           'anchor_eps': 0, 'anchor_r_sum': 0.0, 'late_resets': 0, 'late_ctx_frac_sum': 0.0, 'ckpt_saves': 0,
+           'lrn_calls_cum': 0, 'lrn_nonadv_calls_cum': 0, 'anc5_calls_cum': 0, 'anc5_nonadv_calls_cum': 0}
     last_save = time.perf_counter()
     next_eval = args.eval_every_sec
     side_env_key = jax.random.PRNGKey(args.seed + 2)
@@ -1473,6 +1592,9 @@ def main():
         tot['anchor_r_sum'] += float(cstats['anchor_r_sum'])
         tot['late_resets'] += int(cstats['late_resets'])
         tot['late_ctx_frac_sum'] += float(cstats['late_ctx_frac'])
+        for k in ('lrn_calls', 'lrn_nonadv_calls', 'anc5_calls', 'anc5_nonadv_calls'):
+            tot[f'{k}_cum'] += int(round(float(cstats[k])))
+        assert float(cstats['guard_empty_rows']) == 0.0, 'call-shanten guard removed every legal action of a node'
         if it % args.log_every == 0 or it == 1:
             row = {'iter': it, 'train_sec': round(train_sec, 1), **tot,
                    **{k: _f(v) for k, v in ustats.items()}, **{k: _f(v) for k, v in cstats.items()},
@@ -1480,6 +1602,8 @@ def main():
                    'sec_side': round(sec_side, 4), 'sec_collect': round(sec_collect, 4), 'sec_update': round(sec_update, 4),
                    'anchor_r_mean': round(tot['anchor_r_sum'] / max(tot['anchor_eps'], 1), 5),
                    'late_reset_frac_cum': round(tot['late_resets'] / max(tot['episodes'], 1), 4),
+                   'lrn_nonadv_call_rate_cum': round(tot['lrn_nonadv_calls_cum'] / max(tot['lrn_calls_cum'], 1), 5),
+                   'anc5_nonadv_call_rate_cum': round(tot['anc5_nonadv_calls_cum'] / max(tot['anc5_calls_cum'], 1), 5),
                    'grp_ce': _f(gl), 'opp_snapshot_it': None if oi is None else pool.items[oi]['it']}
             history.append(row)
             bk = ' '.join(f'{nm[:4]}={row.get(f"bkt_{nm}_frac", float("nan")):.2f}' for nm in BUCKET_NAMES)
@@ -1490,7 +1614,9 @@ def main():
                   f'grp_ce={row["grp_ce"]:.4f} bkt[{bk}] lrn={row["learner_frac"]:.2f} '
                   f'anc_lrn={row["anchor_learner_frac"]:.2f} anc_eps={tot["anchor_eps"]} anc_r={row["anchor_r_mean"]:+.3f} '
                   f'opp={row["opp_snapshot_it"]} pool={len(pool.items)} ls={row["loss_scale"]:.0f} '
-                  f'late_pool={row["late_ctx_frac"]:.2f} late_rst={row["late_reset_frac_cum"]:.2f}', flush=True)
+                  f'late_pool={row["late_ctx_frac"]:.2f} late_rst={row["late_reset_frac_cum"]:.2f} '
+                  f'nonadv_call={row["lrn_nonadv_call_rate"]:.3f} (cum {row["lrn_nonadv_call_rate_cum"]:.3f}) '
+                  f'anc5_nonadv={row["anc5_nonadv_call_rate"]:.3f} guard_cut={row["guard_cut_nodes"]:.0f}', flush=True)
         if train_sec >= next_eval and train_sec < args.train_seconds:
             evals_log.append(run_eval(f'it{it}', train_sec, grp_p, grp_t))
             next_eval += args.eval_every_sec
@@ -1536,6 +1662,9 @@ def main():
             'B_self': fns['B_self'], 'B_opp': fns['B_opp'],
             'duplicate_train': {'enabled': bool(fns['use_dup']), 'groups': fns['B_opp'] // 4 if fns['use_dup'] else 0},
             'late_game': late_summary,
+            'train_call_shanten_guard': {'mode': args.train_call_shanten_guard,
+                                         'applies_to': 'collect (all seats), side_run, periodic eval (our seat)',
+                                         'telemetry_basis': 'advance_or_tenpai on the raw legal mask'},
             'resume': resume_info, 'save_every_sec': args.save_every_sec,
         },
         'jax_version': jax.__version__,

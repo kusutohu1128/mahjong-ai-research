@@ -3,7 +3,8 @@
 Features:
   1. Runs `S` Duplicate wall seeds x 4 seat rotations = `4*S` hanchans (e.g. 1,024 seeds = 4,096 hanchans
      in ~15-25s on RTX 3080 Ti), resolving ~0.025-0.03 mean-rank differences with zero libriichi overhead.
-  2. Supports v2 / v4 / v5 / v6-MoE checkpoints and optional risk_alpha decoding on challenger or baseline.
+  2. Supports v2 / v4 / v5 / v6-MoE checkpoints (obs v1..v6, auto-detected from input dims) and optional risk_alpha
+     decoding and call-shanten guard (call_shanten.py; --call-shanten-guard / --baseline-call-shanten-guard).
   3. Collects Step 5 defense telemetry directly inside the JAX loop:
        - non-tenpai discards when >=1 opponent is in riichi
        - genbutsu/passed safe choice rate
@@ -37,7 +38,9 @@ from fast_mahjax import (  # noqa: E402
 )
 from phase2_ab_trainer import F32, NP, kyoku_changed, masked_logits, rank_soft_labels  # noqa: E402
 from phase2d_arm_bplusplus_v2 import (  # noqa: E402
+    actor_glob_dim,
     attn_obs_dims_of,
+    bundle_glob_dim,
     count_params,
     infer_arch_v2,
     obs_bundle,
@@ -45,7 +48,8 @@ from phase2d_arm_bplusplus_v2 import (  # noqa: E402
 )
 from phase3_v4_modules import actor_trunk_v4, is_v4_actor_params  # noqa: E402
 from risk_decode import apply_deal_in_risk, cur_shanten_of  # noqa: E402
-from provenance_meta import git_provenance, mahjax_provenance, sha256_file  # noqa: E402
+from call_shanten import GUARD_MODES, apply_call_shanten_guard  # noqa: E402
+from provenance_meta import git_provenance, mahjax_provenance, module_sha256s, sha256_file  # noqa: E402
 
 TENHOU_PT = np.array([90.0, 45.0, 0.0, -135.0], dtype=np.float64)
 
@@ -57,22 +61,25 @@ def _load_pkl(path: str):
 
 
 def _make_logits_fn(params, risk_alpha: float, risk_alpha_sh1: float = -1.0,
-                    risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0):
-    """Risk flags have the same meaning and defaults as in eval_vs_mortal_libriichi.py (shared risk_decode)."""
+                    risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0, call_shanten_guard: str = 'off'):
+    """Risk flags and the call-shanten guard have the same meaning and defaults as in eval_vs_mortal_libriichi.py
+    (shared risk_decode / call_shanten)."""
+    assert call_shanten_guard in GUARD_MODES, call_shanten_guard
     n_tc, n_gd = attn_obs_dims_of(params)
     is_v4 = is_v4_actor_params(params)
     p_fn, desc = policy_fn_for(params)
 
-    def logits_fn(p, o, st):
+    def logits_fn(p, o, st, sc):
         if is_v4 and risk_alpha > 0.0:
             lg, _, _, _, z_ten, z_deal = actor_trunk_v4(
                 p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
-            return apply_deal_in_risk(
+            lg = apply_deal_in_risk(
                 lg, z_ten, z_deal, o[1], st.round_state.last_draw,
                 alpha_sh2=risk_alpha, alpha_sh1=(risk_alpha if risk_alpha_sh1 < 0.0 else risk_alpha_sh1),
                 alpha_tenpai=risk_alpha_tenpai, threat_thresh=risk_threat_thresh)
-        lg, _, _ = p_fn(p, o)
-        return lg
+        else:
+            lg, _, _ = p_fn(p, o)
+        return apply_call_shanten_guard(lg, st, sc, call_shanten_guard)
 
     return logits_fn, desc
 
@@ -89,15 +96,16 @@ def _action_to_tile34(a: jnp.ndarray, st) -> jnp.ndarray:
 
 
 def build_ladder_chunk(challenger_p, baseline_p, chal_alpha: float, base_alpha: float, max_steps: int = 3000,
-                       risk_kw=None):
+                       risk_kw=None, chal_guard: str = 'off', base_guard: str = 'off'):
     import mahjax
 
     env = mahjax.make('red_4p', round_mode='half', order_points=[0, 0, 0, 0])
-    obs_v = jax.vmap(obs_bundle, in_axes=(0, None))
+    gd = bundle_glob_dim(actor_glob_dim(challenger_p), actor_glob_dim(baseline_p))
+    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=gd), in_axes=(0, None))
     risk_kw = risk_kw or {}
-    chal_fn, chal_desc = _make_logits_fn(challenger_p, chal_alpha, **risk_kw)
-    base_fn, base_desc = _make_logits_fn(baseline_p, base_alpha, **risk_kw)
-    same_model = (chal_desc == base_desc) and (chal_alpha == base_alpha)
+    chal_fn, chal_desc = _make_logits_fn(challenger_p, chal_alpha, call_shanten_guard=chal_guard, **risk_kw)
+    base_fn, base_desc = _make_logits_fn(baseline_p, base_alpha, call_shanten_guard=base_guard, **risk_kw)
+    same_model = (chal_desc == base_desc) and (chal_alpha == base_alpha) and (chal_guard == base_guard)
 
     @jax.jit
     def run_chunk(chal_p, base_p, seed_keys, sc):
@@ -124,12 +132,12 @@ def build_ladder_chunk(challenger_p, baseline_p, chal_alpha: float, base_alpha: 
             alive = ~st.terminated
             mask = st.legal_action_mask
             o = obs_v(st, sc)
-            lg_c = chal_fn(chal_p, o, st)
+            lg_c = chal_fn(chal_p, o, st, sc)
             a_c = jnp.argmax(masked_logits(lg_c, mask), -1)
             if same_model:
-                lg_b = chal_fn(base_p, o, st)
+                lg_b = chal_fn(base_p, o, st, sc)
             else:
-                lg_b = base_fn(base_p, o, st)
+                lg_b = base_fn(base_p, o, st, sc)
             a_b = jnp.argmax(masked_logits(lg_b, mask), -1)
 
             cpl = st.current_player.astype(jnp.int32)
@@ -217,10 +225,14 @@ def main():
     ap.add_argument('--risk-alpha-sh1', type=float, default=-1.0, help='alpha at 1-shanten (<0: same as risk alpha)')
     ap.add_argument('--risk-alpha-tenpai', type=float, default=0.0)
     ap.add_argument('--risk-threat-thresh', type=float, default=0.0)
+    ap.add_argument('--call-shanten-guard', choices=GUARD_MODES, default='off',
+                    help='challenger: mask PON/CHI/OPEN_KAN that do not lower shanten (see call_shanten.py)')
+    ap.add_argument('--baseline-call-shanten-guard', choices=GUARD_MODES, default='off')
     ap.add_argument('--max-steps', type=int, default=3000)
     ap.add_argument('--out-json', type=str, default='')
     args = ap.parse_args()
     provenance = {'git': git_provenance(_HERE), 'script_sha256': sha256_file(__file__),
+                  'module_sha256s': module_sha256s(_HERE),
                   'mahjax': mahjax_provenance('red_4p', ['half']),
                   'challenger_sha256': sha256_file(args.challenger), 'baseline_sha256': sha256_file(args.baseline)}
 
@@ -231,7 +243,8 @@ def main():
     risk_kw = {'risk_alpha_sh1': args.risk_alpha_sh1, 'risk_alpha_tenpai': args.risk_alpha_tenpai,
                'risk_threat_thresh': args.risk_threat_thresh}
     run_chunk, chal_desc, base_desc = build_ladder_chunk(
-        chal_p, base_p, args.challenger_risk_alpha, args.baseline_risk_alpha, args.max_steps, risk_kw=risk_kw)
+        chal_p, base_p, args.challenger_risk_alpha, args.baseline_risk_alpha, args.max_steps, risk_kw=risk_kw,
+        chal_guard=args.call_shanten_guard, base_guard=args.baseline_call_shanten_guard)
 
     all_probs, all_term, all_kyoku, all_cnt = [], [], [], []
     max_st = 0
@@ -276,6 +289,8 @@ def main():
 
     elapsed = time.perf_counter() - t0
     report = {
+        'args': vars(args),
+        'call_shanten_guard': {'challenger': args.call_shanten_guard, 'baseline': args.baseline_call_shanten_guard},
         'challenger': {'path': args.challenger, 'desc': chal_desc, 'risk_alpha': args.challenger_risk_alpha,
                        'arch': infer_arch_v2(chal_p), 'params': count_params(chal_p)},
         'baseline': {'path': args.baseline, 'desc': base_desc, 'risk_alpha': args.baseline_risk_alpha,

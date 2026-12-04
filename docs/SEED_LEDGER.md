@@ -29,19 +29,29 @@ In both protocols one seed is one Duplicate block: the same wall is played 4 tim
 ### Recorded usage (saved reports)
 
 - **Training Dev (90M).** Every Phase 2 / 2B / 2C / 2D / 3 trainer report records `eval_seed_base = 90000000`, `eval_seeds = 32` (the `phase2_smoke` runs used 8). These numbers guide training and are not strength claims.
-- **Internal Dev Ladder (70M).** 15 ladder comparisons (including five for `step7_pool_dora_2h`: four checkpoints vs `step5_pool`, and `it1470` vs `crnv2_2h`) plus one self-play diagnostic (`diag_step5_selfplay_crnv2_4096h.json`), all on the full 1,024 seeds, all on 2026-12-04, no multiplicity correction.
-- **Dev-100 (1M, key 2026120301).** 29 saved reports: 1 × 10 blocks, 16 × 25 blocks, 12 × 100 blocks (the two newest are `step7_pool_dora_2h` `it1470` at `alpha=0` and `alpha=60`). The previous revision of this ledger said 31, which did not match its own breakdown (1 + 16 + 10 = 27); a recount of the saved `eval_mortal*.json` reports gives 27 before the `step7` runs. Shorter runs are prefixes of the same range (`1,000,000 .. 1,000,009` and `.. 1,000,024`), so all of them overlap. Checkpoints, inference settings (`risk_alpha` sweeps) and training choices were selected on this set.
+- **Internal Dev Ladder (70M).** 16 ladder comparisons (including five for `step7_pool_dora_2h`: four checkpoints vs `step5_pool`, and `it1470` vs `crnv2_2h`; plus the D1 call-shanten guard comparison below) plus one self-play diagnostic (`diag_step5_selfplay_crnv2_4096h.json`), all on the full 1,024 seeds, all on 2026-12-04, no multiplicity correction.
+- **Dev-100 (1M, key 2026120301).** 31 saved reports: 1 × 10 blocks, 16 × 25 blocks, 14 × 100 blocks (the four newest are `step7_pool_dora_2h` `it1470` at `alpha=0` and `alpha=60`, without and then with the D1 call-shanten guard). The previous revision of this ledger said 31, which did not match its own breakdown (1 + 16 + 10 = 27); a recount of the saved `eval_mortal*.json` reports gives 27 before the `step7` runs. Shorter runs are prefixes of the same range (`1,000,000 .. 1,000,009` and `.. 1,000,024`), so all of them overlap. Checkpoints, inference settings (`risk_alpha` sweeps) and training choices were selected on this set.
+- **D1 call-shanten guard (2026-12-04).** Inference-time `--call-shanten-guard advance_or_tenpai` on `step7_pool_dora_2h/ckpt_it1470_5401s` (actor SHA-256 prefix `98b31f78fc877e98`); same checkpoint, one variable (the guard). Every comparison that was run:
+
+  | Set | Report | Challenger | Baseline | Result (challenger) |
+  | --- | --- | --- | --- | --- |
+  | Internal Dev Ladder, 1,024 seeds | `ladder_d1_step7_guard_vs_raw_4096h.json` | guard, `alpha=0` | same actor, guard off, `alpha=0` | mean rank 2.511 [2.484, 2.540], pt −1.0 [−3.2, +1.1] (no detectable difference) |
+  | Dev-100, 100 blocks | `eval_mortal_d1_step7_90m_guard_a0_400h.json` | guard, `alpha=0` | 3× Mortal V4 | mean rank 2.798 [2.703, 2.893] (unguarded run: 2.880 [2.773, 2.983]) |
+  | Dev-100, 100 blocks | `eval_mortal_d1_step7_90m_guard_a60_400h.json` | guard, `alpha=60` | 3× Mortal V4 | mean rank 2.743 [2.653, 2.833] (unguarded run: 2.833 [2.745, 2.920]) |
+
+  These are development results (Dev-100 has been reused many times; the guarded and unguarded Dev-100 runs are not paired comparisons with a common baseline). They were run with the call-shanten code before the A-1 fix: `cur_sh` then used the meld-blind `Shanten.number` also for already-open hands, so on those hands the guard could block advancing calls. The current `call_shanten.py` does not reproduce these runs bit-for-bit.
 - **2026-12-04 holdout (2M, key 2026120401).** Exactly four reports: `crnv2_2h` and `step5_pool`, each at `alpha=0` and `alpha=60`. The two checkpoints were chosen after seeing development results, and the v5 initial checkpoint was not run. The range is retired: any further run on it would be development use.
 
 ## Other fixed seeds (not evaluation walls) / 評価牌山以外の固定seed
 
 | Seed | Where | Role |
 | --- | --- | --- |
+| `999,900` (`seed_key` `2026120499`, libriichi namespace, 1 block = 4 hanchans) | `eval_vs_mortal_libriichi.py --self-test` | Parity + 1-block arena smoke test (`self_test_parity_report.json`, 2026-12-04, `step5_pool_45m`, `risk_alpha=60`, `--parity-games 4`). Outside every evaluation range by design (rule 1); not an evaluation result. Run once. |
 | `777` (`--parity-seed`, `--parity-games 2` -> `PRNGKey(777)`, `PRNGKey(778)`; `numpy.default_rng(777)`) | `eval_vs_mortal_libriichi.py --self-test` | Parity check of the mjai state tracker / features / action mapping against true Mahjax states. Only executed with `--self-test`; the saved arena reports record the default but did not run it (`self_test: false`). |
 | `12345` | trainers, `grp_val_r2` | Fixed key for GRP validation R² on the side buffer. |
 | `20261203` | `eval_vs_mortal_libriichi.py` `block_stats` | Bootstrap resampling RNG (10,000 resamples). |
 | `20261204` | `eval_ladder_mahjax.py`, `paired_block_diff.py` | Bootstrap resampling RNG (10,000 resamples). |
-| `20261202` .. `20261206` (`--seed`) | trainers | Training seeds: PPO / Phase 2 (`20261202`), B++ v2-v5 lineage and `v6-MoE` (`20261203`), `step4_*` (`20261204`), `step5_pool`, `step6_pool_fcall25` (`20261205`), `step7_pool_dora_2h` (`20261206`). Training walls come from `jax.random.split` of `PRNGKey(seed)`, not from the integer ranges above. |
+| `20261202` .. `20261206` (`--seed`) | trainers | Training seeds: PPO / Phase 2 (`20261202`), B++ v2-v5 lineage and `v6-MoE` (`20261203`), `step4_*` (`20261204`), `step5_pool`, `step6_pool_fcall25` (`20261205`), `step7_pool_dora_2h` (`20261206`). **Reserved:** `20261207` and `20261208` for the next training comparison (two independent learning seeds per arm, D-25); not yet used. Training walls come from `jax.random.split` of `PRNGKey(seed)`, not from the integer ranges above. |
 
 ## Rules / 運用ルール
 

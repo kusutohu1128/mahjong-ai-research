@@ -25,8 +25,13 @@ Bridge design
   Any chosen action that is not a validated candidate falls back to a legal action and increments
   ``fallback_count``.
 
+* ``--call-shanten-guard {off,advance_or_tenpai,strict_advance}`` (default off) masks call actions that do not
+  lower shanten (``call_shanten.apply_call_shanten_guard``) before the argmax; v6 checkpoints (glob 68) read
+  ``fast_observe_v6`` (v5 + 8 call-shanten dims) and are auto-detected from their input dims.
+
 ``--self-test`` additionally replays real Mahjax ``red_4p`` games, feeds the Mahjax-produced mjai events to the
-tracker and asserts that (a) every reconstructed public field and (b) the full (tile_feat, glob_feat) tensor are
+tracker and asserts that (a) every reconstructed public field, (b) the full (tile_feat, glob_feat) tensor and
+the call-shanten table (``call_shanten.call_shanten_table``, for every actor version) are
 bit-identical to ``fast_observe*`` on the TRUE env state, and (c) the Mahjax-action -> mjai conversion matches
 Mahjax's own ``mahjax.ui.mjai.encode_step``; then plays a 1-block libriichi smoke test requiring
 ``fallback_count == 0``.
@@ -77,11 +82,13 @@ from fast_mahjax import (  # noqa: E402
     FAST_GLOB_DIM_V3,
     FAST_GLOB_DIM_V4,
     FAST_GLOB_DIM_V5,
+    FAST_GLOB_DIM_V6,
     FAST_TILE_CHANNELS,
     FAST_TILE_CHANNELS_V2,
     FAST_TILE_CHANNELS_V3,
     FAST_TILE_CHANNELS_V4,
     FAST_TILE_CHANNELS_V5,
+    FAST_TILE_CHANNELS_V6,
     dora_indicator_to_dora,
     fast_observe,
     fast_observe_river_tokens,
@@ -89,6 +96,7 @@ from fast_mahjax import (  # noqa: E402
     fast_observe_v3,
     fast_observe_v4,
     fast_observe_v5,
+    fast_observe_v6,
     load_shanten_cache_flat,
 )
 from phase2_ab_trainer import actor_apply, masked_logits  # noqa: E402
@@ -97,7 +105,8 @@ from phase2d_arm_bplusplus_v2 import (  # noqa: E402  (B++ v2 / v3 attn, any siz
     actor_apply_v2, actor_trunk_v2, attn_obs_dims_of, aux_def_apply_v2, count_params, infer_arch_v2, is_attn_params)
 from phase3_v4_modules import actor_apply_v4, actor_trunk_v4, is_v4_actor_params  # noqa: E402  (B++ v4 def-gated actor)
 from risk_decode import apply_deal_in_risk  # noqa: E402  (shared with the trainer and the ladder)
-from provenance_meta import git_provenance, mahjax_provenance  # noqa: E402
+from call_shanten import GUARD_MODES, apply_call_shanten_guard, call_shanten_table  # noqa: E402
+from provenance_meta import git_provenance, mahjax_provenance, module_sha256s  # noqa: E402
 
 TAG = '[MJX-vs-MORTAL]'
 NUM_ACTIONS = int(Action.NUM_ACTION)  # 87
@@ -111,6 +120,7 @@ OBS_VERSIONS = {
     'v3': (fast_observe_v3, FAST_TILE_CHANNELS_V3, FAST_GLOB_DIM_V3),
     'v4': (fast_observe_v4, FAST_TILE_CHANNELS_V4, FAST_GLOB_DIM_V4),  # v3 tile + 8 open-yaku glob dims
     'v5': (fast_observe_v5, FAST_TILE_CHANNELS_V5, FAST_GLOB_DIM_V5),  # v4 + 8 tenpai-wait/yaku/call/rank glob dims
+    'v6': (fast_observe_v6, FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6),  # v5 + 8 call-shanten glob dims
 }
 OBS_BY_DIMS = {(tc, gd): name for name, (_, tc, gd) in OBS_VERSIONS.items()}
 
@@ -578,7 +588,12 @@ class MahjaxPolicy:
 
     def __init__(self, actor_params_path: str, aux_def_critic_path: str = '',
                  risk_alpha: float = 0.0, risk_alpha_sh1: float = -1.0,
-                 risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0):
+                 risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0, call_shanten_guard: str = 'off'):
+        if call_shanten_guard not in GUARD_MODES:
+            raise ValueError(f'--call-shanten-guard must be one of {GUARD_MODES}')
+        self.call_shanten_guard = call_shanten_guard
+        self.guard_decisions = 0  # model decisions taken with the guard on
+        self.guard_changed = 0  # ... whose argmax the guard changed
         with open(actor_params_path, 'rb') as f:
             raw = pickle.load(f)
         self.params = jax.tree_util.tree_map(lambda x: jnp.asarray(x), raw)
@@ -609,7 +624,9 @@ class MahjaxPolicy:
         self.arch = infer_arch_v2(self.params) if self.is_attn else {'obs_version': self.obs_version, 'mlp_actor': True}
         obs1 = OBS_VERSIONS[self.obs_version][0]
         self.obs1 = obs1
-        self.sc = jnp.zeros((9,), jnp.uint32) if self.obs_version == 'v1' else load_shanten_cache_flat()
+        need_sc = self.obs_version != 'v1' or call_shanten_guard != 'off'
+        self.sc = load_shanten_cache_flat() if need_sc else jnp.zeros((9,), jnp.uint32)
+        guard = call_shanten_guard
 
         is_attn = self.is_attn
         is_v4 = is_v4_actor_params(self.params)
@@ -639,8 +656,11 @@ class MahjaxPolicy:
                 logits = apply_deal_in_risk(
                     logits, z_ten, z_deal, gf, pub['last_draw'],
                     alpha_sh2=r_alpha, alpha_sh1=r_alpha_sh1, alpha_tenpai=r_alpha_tp, threat_thresh=r_thresh)
+            a_raw = jnp.argmax(masked_logits(logits, pub['legal_action_mask']), axis=-1).astype(jnp.int32)
+            logits = apply_call_shanten_guard(logits, jax.vmap(state_from_pub)(pub), sc, guard)
             ml = masked_logits(logits, pub['legal_action_mask'])
-            return jnp.argmax(ml, axis=-1).astype(jnp.int32), ml
+            a = jnp.argmax(ml, axis=-1).astype(jnp.int32)
+            return a, ml, a != a_raw
 
         def _observe_tokens(pub):
             return jax.vmap(lambda p: fast_observe_river_tokens(state_from_pub(p)))(pub)
@@ -648,7 +668,11 @@ class MahjaxPolicy:
         def _observe(pub, sc):
             return jax.vmap(lambda p: obs1(state_from_pub(p), sc))(pub)
 
+        def _call_table(pub, sc):
+            return jax.vmap(lambda p: call_shanten_table(state_from_pub(p), sc))(pub)
+
         self._decide = jax.jit(_decide)
+        self._call_table = jax.jit(_call_table)
         self._observe = jax.jit(_observe)
         self._observe_tokens = jax.jit(_observe_tokens)
         self.compiled_buckets = set()
@@ -671,12 +695,21 @@ class MahjaxPolicy:
         b = self._bucket(n)
         batch = self._stack(pubs, b)
         t0 = time.perf_counter()
-        a, ml = self._decide(self.params, batch, self.sc)
+        a, ml, changed = self._decide(self.params, batch, self.sc)
         a = np.asarray(a)
         if b not in self.compiled_buckets:
             self.compiled_buckets.add(b)
             self.compile_sec += time.perf_counter() - t0
+        if self.call_shanten_guard != 'off':
+            self.guard_decisions += n
+            self.guard_changed += int(np.asarray(changed)[:n].sum())
         return a[:n], np.asarray(ml)[:n]
+
+    def call_table(self, pubs, sc):
+        """call_shanten_table on the tracker-built states: (cur (n,), after (n,5), legal (n,5))."""
+        n = len(pubs)
+        cur, after, legal = self._call_table(self._stack(pubs, self._bucket(n)), sc)
+        return np.asarray(cur)[:n], np.asarray(after)[:n], np.asarray(legal)[:n]
 
     def observe(self, pubs):
         batch = self._stack(pubs, self._bucket(len(pubs)))
@@ -1234,12 +1267,15 @@ def parity_selftest(policy: MahjaxPolicy, n_games: int, max_steps: int, seed: in
     step_fn = shared_step_fn('red_4p', 'half')
     ref_obs = jax.jit(lambda st, sc: policy.obs1(st, sc))
     ref_tok = jax.jit(fast_observe_river_tokens) if policy.is_attn else None
+    ref_call = jax.jit(call_shanten_table)
+    sc_call = policy.sc if policy.sc.shape[0] > 9 else load_shanten_cache_flat()
     rng = np.random.default_rng(seed)
     res = {'decisions': 0, 'feature_mismatch': 0, 'max_abs_diff_tile': 0.0, 'max_abs_diff_glob': 0.0,
            'field_mismatch': defaultdict(int), 'history_mismatch': 0, 'wall_mismatch': 0, 'action_map_checked': 0,
            'action_map_mismatch': 0, 'own_hand_mismatch': 0, 'examples': [], 'meld_code_checks': 0,
            'discard_mask_checked': 0, 'discard_mask_mismatch': 0, 'token_mismatch': 0, 'token_checked': 0,
-           'kinds': defaultdict(int)}
+           'kinds': defaultdict(int), 'call_shanten_checked': 0, 'call_shanten_mismatch': 0, 'call_nodes': 0,
+           'call_kind_legal': [0] * 5, 'call_kind_advance': [0] * 5}
     from mahjax.common.meld import Meld
     for g in range(n_games):
         key = jax.random.PRNGKey(seed + g)
@@ -1321,6 +1357,20 @@ def parity_selftest(policy: MahjaxPolicy, n_games: int, max_steps: int, seed: in
                     res['token_mismatch'] += 1
                     if len(res['examples']) < 10:
                         res['examples'].append({'game': g, 'step': step, 'token_mismatch': True})
+            # ---- call-shanten table parity (v6 features + guard inputs), for every actor version
+            rc = [np.asarray(x) for x in ref_call(jax.device_put(state), sc_call)]
+            oc = [x[0] for x in policy.call_table([pub], sc_call)]
+            res['call_shanten_checked'] += 1
+            if not all(np.array_equal(r, o) for r, o in zip(rc, oc)):
+                res['call_shanten_mismatch'] += 1
+                if len(res['examples']) < 10:
+                    res['examples'].append({'game': g, 'step': step, 'call_shanten_true': [r.tolist() for r in rc],
+                                            'call_shanten_ours': [o.tolist() for o in oc]})
+            if rc[2].any():
+                res['call_nodes'] += 1
+                for k in range(5):
+                    res['call_kind_legal'][k] += int(rc[2][k])
+                    res['call_kind_advance'][k] += int(rc[2][k] and rc[1][k] < rc[0])
             res['decisions'] += 1
             # ---- choose an action: the actor itself (greedy on OUR features) with eps-random exploration,
             #      so riichi / hora / kans / calls all occur at realistic rates
@@ -1372,7 +1422,7 @@ def parity_selftest(policy: MahjaxPolicy, n_games: int, max_steps: int, seed: in
     res['passed'] = (res['feature_mismatch'] == 0 and not res['field_mismatch'] and res['history_mismatch'] == 0
                      and res['wall_mismatch'] == 0 and res['action_map_mismatch'] == 0 and res['own_hand_mismatch'] == 0
                      and res['discard_mask_mismatch'] == 0 and res['token_mismatch'] == 0
-                     and res['decisions'] > 0)
+                     and res['call_shanten_mismatch'] == 0 and res['decisions'] > 0)
     return res
 
 
@@ -1414,6 +1464,9 @@ def parse_args():
                     help='deal-in risk penalty weight on tenpai discards (0 = disabled)')
     ap.add_argument('--risk-threat-thresh', type=float, default=0.0,
                     help='minimum max opponent tenpai probability to activate risk penalty')
+    ap.add_argument('--call-shanten-guard', choices=GUARD_MODES, default='off',
+                    help='mask PON/CHI/OPEN_KAN that do not lower shanten at nodes where PASS is legal '
+                         '(advance_or_tenpai also keeps tenpai-preserving calls from tenpai); see call_shanten.py')
     return ap.parse_args()
 
 
@@ -1435,7 +1488,9 @@ def main():
     policy = MahjaxPolicy(args.actor_params, aux_def_critic_path=args.aux_def_critic_params,
                           risk_alpha=args.risk_alpha, risk_alpha_sh1=args.risk_alpha_sh1,
                           risk_alpha_tenpai=args.risk_alpha_tenpai,
-                          risk_threat_thresh=args.risk_threat_thresh)
+                          risk_threat_thresh=args.risk_threat_thresh,
+                          call_shanten_guard=args.call_shanten_guard)
+    print(f'{TAG} call_shanten_guard={args.call_shanten_guard}', flush=True)
     print(f'{TAG} actor={args.actor_params} obs_version={policy.obs_version} dims(tile_ch, glob)={policy.dims} '
           f'river_attn={policy.is_attn} arch={policy.arch} params={policy.n_params:,}', flush=True)
     wu = policy.warmup()
@@ -1450,6 +1505,7 @@ def main():
         'tenhou_pt_table': TENHOU_PT.tolist(),
         'env': {'python': platform.python_version(), 'jax': jax.__version__, 'cpus': os.cpu_count()},
         'provenance': {'git': git_provenance(_HERE), 'script_sha256': sha256_file(__file__),
+                       'module_sha256s': module_sha256s(_HERE),
                        'mahjax': mahjax_provenance('red_4p')},
     }
     ok = True
@@ -1463,7 +1519,10 @@ def main():
               f'max|dtile|={par["max_abs_diff_tile"]} max|dglob|={par["max_abs_diff_glob"]} '
               f'action_map={par["action_map_checked"]}/{par["action_map_mismatch"]} mismatch '
               f'discard_mask={par["discard_mask_checked"]}/{par["discard_mask_mismatch"]} mismatch '
-              f'river_tokens={par["token_checked"]}/{par["token_mismatch"]} mismatch kinds={par["kinds"]}', flush=True)
+              f'river_tokens={par["token_checked"]}/{par["token_mismatch"]} mismatch '
+              f'call_shanten={par["call_shanten_checked"]}/{par["call_shanten_mismatch"]} mismatch '
+              f'(call_nodes={par["call_nodes"]} legal={par["call_kind_legal"]} advance={par["call_kind_advance"]}) '
+              f'kinds={par["kinds"]}', flush=True)
         ok = ok and par['passed'] and report['self_test']['notation']['passed']
         if args.skip_arena:
             out.write_text(json.dumps(report, indent=2))
@@ -1481,6 +1540,7 @@ def main():
     report['mortal'] = minfo
     print(f'{TAG} Mortal loaded: {minfo}', flush=True)
 
+    policy.guard_decisions = policy.guard_changed = 0  # count arena decisions only (not warmup / parity replay)
     bot = MahjaxMjaiBot(policy)
     games, rank_counts, agg, arena_sec = run_arena(bot, mortal, args.blocks, args.chunk_blocks, args.seed_start,
                                                    args.seed_key, args.keep_logs or None)
@@ -1490,6 +1550,8 @@ def main():
     report['telemetry'] = {'mahjax_per_kyoku': finalize_telemetry(agg['mahjax']),
                            'mortal_ref_per_kyoku': finalize_telemetry(agg['mortal'])}
     report['bridge'] = bot.summary()
+    report['call_shanten_guard'] = {'mode': args.call_shanten_guard, 'model_decisions': policy.guard_decisions,
+                                    'argmax_changed': policy.guard_changed}
     report['arena_sec'] = round(arena_sec, 1)
     report['elapsed_sec'] = round(time.perf_counter() - t_start, 1)
     if args.self_test:

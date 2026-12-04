@@ -6,7 +6,8 @@ shanten at all, so the cost per state is a handful of gathers and one-hot matmul
 (v2 additions in section 6 -- ``fast_observe_v2`` / ``fast_discard_shanten`` -- DO compute an
 exact suit-decomposed own-hand shanten from a cache passed in as an argument, plus the exact
 18x suit/dragon symmetry helpers. The v1 functions above are unchanged. Section 7 adds v3 defense / ukeire
-tile channels, section 8 river tokens, section 9 ``fast_observe_v4`` = v3 + 8 18x-invariant open-yaku glob dims.)
+tile channels, section 8 river tokens, section 9 ``fast_observe_v4`` = v3 + 8 18x-invariant open-yaku glob dims,
+section 10 ``fast_observe_v5``, section 11 ``fast_observe_v6`` = v5 + 8 call-shanten glob dims (``call_shanten.py``).)
 
 Tile ordering (mahjax/common/tile.py, mahjong_4p/constants.py::DORA_ARRAY):
     0..8 = 1m..9m, 9..17 = 1p..9p, 18..26 = 1s..9s, 27..30 = E S W N, 31..33 = haku hatsu chun
@@ -417,6 +418,21 @@ def _thirteen_orphan_raw(hand: jnp.ndarray) -> jnp.ndarray:
     return (14 - n_kind - (n_pair > 0)).astype(jnp.int32)
 
 
+def _normal_and_discard_normal_raw(h: jnp.ndarray, shanten_cache: jnp.ndarray):
+    """Raw (pre ``- 1``) normal-form costs: ``(cur (), after (34,))`` for ``h`` and ``h - t`` (int32 counts)."""
+    cache = shanten_cache.reshape(-1)
+    n = jnp.sum(h)
+    codes = _block_codes(h)  # (4,)
+    base_rows = _cache_rows(cache, codes)  # (4, 9)
+    cur_normal = _normal_from_rows(base_rows, jnp.minimum(n // 3, 4))
+    held = h > 0
+    cand_codes = codes[jnp.asarray(_TILE_SUIT)] - jnp.where(held, jnp.asarray(_TILE_WEIGHT), 0)  # (34,)
+    cand_rows = _cache_rows(cache, cand_codes)  # (34, 9)
+    rows_t = jnp.where(jnp.asarray(_TILE_SUIT_ONEHOT)[:, :, None], cand_rows[:, None, :], base_rows[None])  # (34,4,9)
+    normal_after = jax.vmap(_normal_from_rows, in_axes=(0, None))(rows_t, jnp.minimum((n - 1) // 3, 4))
+    return cur_normal, normal_after
+
+
 def shanten_and_discard_shanten(hand34: jnp.ndarray, shanten_cache: jnp.ndarray):
     """Suit-decomposed exact shanten. Returns ``(cur (), after (34,))`` int32, standard notation.
 
@@ -425,22 +441,24 @@ def shanten_and_discard_shanten(hand34: jnp.ndarray, shanten_cache: jnp.ndarray)
     cache code of ``t``'s own block, so 4 base rows + 34 single-block rows (38 row gathers) replace
     the 34 x 4 = 136 gathers of ``Shanten.discard``; no ``lax.cond`` anywhere.
     """
-    cache = shanten_cache.reshape(-1)
     h = jnp.asarray(hand34).astype(jnp.int32)
-    n = jnp.sum(h)
-    codes = _block_codes(h)  # (4,)
-    base_rows = _cache_rows(cache, codes)  # (4, 9)
-    cur_normal = _normal_from_rows(base_rows, jnp.minimum(n // 3, 4))
+    cur_normal, normal_after = _normal_and_discard_normal_raw(h, shanten_cache)
     cur = jnp.minimum(jnp.minimum(cur_normal, _seven_pairs_raw(h)), _thirteen_orphan_raw(h)) - 1
-
-    held = h > 0
-    cand_codes = codes[jnp.asarray(_TILE_SUIT)] - jnp.where(held, jnp.asarray(_TILE_WEIGHT), 0)  # (34,)
-    cand_rows = _cache_rows(cache, cand_codes)  # (34, 9)
-    rows_t = jnp.where(jnp.asarray(_TILE_SUIT_ONEHOT)[:, :, None], cand_rows[:, None, :], base_rows[None])  # (34,4,9)
-    normal_after = jax.vmap(_normal_from_rows, in_axes=(0, None))(rows_t, jnp.minimum((n - 1) // 3, 4))
     cand_hands = jnp.maximum(h[None, :] - jnp.eye(NUM_TILE_TYPES, dtype=jnp.int32), 0)  # (34, 34)
     after = jnp.minimum(jnp.minimum(normal_after, _seven_pairs_raw(cand_hands)), _thirteen_orphan_raw(cand_hands)) - 1
     return cur.astype(jnp.int32), after.astype(jnp.int32)
+
+
+def normal_shanten_and_discard_shanten(hand34: jnp.ndarray, shanten_cache: jnp.ndarray):
+    """Normal-form-only (4 sets + 1 pair, ``3k+1`` / ``3k+2`` tiles) shanten: ``(cur (), after (34,))`` int32.
+
+    ``cur`` == ``Shanten.normal(hand) - 1``; ``after[t]`` == ``Shanten.normal(hand - t) - 1`` for held ``t``
+    (unheld entries are meaningless). This is the rule-correct shanten of a hand that already has a meld (open
+    call or closed kan): seven pairs / thirteen orphans can no longer be completed, so they must not enter the min.
+    """
+    h = jnp.asarray(hand34).astype(jnp.int32)
+    cur_normal, normal_after = _normal_and_discard_normal_raw(h, shanten_cache)
+    return (cur_normal - 1).astype(jnp.int32), (normal_after - 1).astype(jnp.int32)
 
 
 def fast_discard_shanten(
@@ -1156,3 +1174,30 @@ def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
         gap_4th,
     ]).astype(jnp.float32)
     return tile_feat, jnp.concatenate([gf4, extra]).astype(jnp.float32)
+
+
+# ======================================================================================
+# 11. v6 additions: call-node shanten change (glob only, +8 dims -> 68 dims; strictly 18x-invariant)
+# ======================================================================================
+# tile_feat v6 == tile_feat v5 (42 channels); glob_feat v6 = v5 dims 0..59 + call_shanten.call_shanten_features:
+# for kinds [PON, CHI_L, CHI_M, CHI_R] (red variants folded in), legal & "best post-call kuikae-legal discard
+# lowers shanten" and legal & "... reaches tenpai". Reads only the own concealed hand, the public target and
+# the legal mask. v1..v5 above are unchanged.
+GC_PON_ADV = 60
+GC_CHIL_ADV = 61
+GC_CHIM_ADV = 62
+GC_CHIR_ADV = 63
+GC_PON_TENPAI = 64
+GC_CHIL_TENPAI = 65
+GC_CHIM_TENPAI = 66
+GC_CHIR_TENPAI = 67
+FAST_TILE_CHANNELS_V6 = FAST_TILE_CHANNELS_V5  # 42
+FAST_GLOB_DIM_V6 = 68
+
+
+def fast_observe_v6(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v5`` + 8 call-shanten glob dims; ``tile_feat`` and ``glob_feat[:60]`` are bit-identical to v5."""
+    from call_shanten import call_shanten_features  # lazy: call_shanten imports this module
+
+    tile_feat, gf5 = fast_observe_v5(state, shanten_cache)
+    return tile_feat, jnp.concatenate([gf5, call_shanten_features(state, shanten_cache)]).astype(jnp.float32)

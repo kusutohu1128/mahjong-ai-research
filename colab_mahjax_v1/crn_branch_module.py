@@ -37,7 +37,9 @@ from mahjax.common.action import Action
 
 from fast_mahjax import (
     fast_observe_river_tokens,
+    FAST_GLOB_DIM_V5,
     fast_observe_v5,
+    fast_observe_v6,
     step_skip_forced,
 )
 from phase2_ab_trainer import F32, masked_logits, phi_after
@@ -70,9 +72,9 @@ def permute_unseen_wall(state, key):
 
 
 def _policy_logits(ap, st, sc):
-    tf, gf = fast_observe_v5(st, sc)
-    tok, tid, tv = fast_observe_river_tokens(st)
     n_tc, n_gd = attn_obs_dims_of(ap)
+    tf, gf = (fast_observe_v6 if n_gd > FAST_GLOB_DIM_V5 else fast_observe_v5)(st, sc)
+    tok, tid, tv = fast_observe_river_tokens(st)
     if is_v4_actor_params(ap):
         lg, _, _ = actor_apply_v4(ap, tf[..., :n_tc], gf[..., :n_gd], tok, tid, tv)
     else:

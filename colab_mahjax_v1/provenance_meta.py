@@ -1,6 +1,7 @@
 """Provenance metadata recorded in result JSONs (trainer, pure-JAX ladder, external Mortal evaluator).
 
   sha256_file          SHA-256 of a file (None when absent).
+  module_sha256s       SHA-256 of the shared core modules next to the entry script (absent files omitted).
   git_provenance       code commit + dirty flag of the checkout holding the script (None outside Git).
   mahjax_provenance    Mahjax / JAX versions and the environment id / round modes in use.
   lineage_provenance   parent checkpoint hashes + training seconds accumulated along the resume chain.
@@ -17,6 +18,9 @@ from pathlib import Path
 ACTOR_CKPT = 'actor_params_Bplusplus_v2.pkl'
 CRITIC_CKPT = 'critic_params_Bplusplus_v2.pkl'
 TRAIN_REPORT = 'phase2d_arm_bplusplus_v2_report.json'
+# Core modules whose code changes alter observations, decoding or training even when the entry script is unchanged.
+CORE_MODULES = ('fast_mahjax.py', 'risk_decode.py', 'call_shanten.py', 'phase3_v4_modules.py',
+                'phase2d_arm_bplusplus_v2.py')
 
 
 def sha256_file(path) -> str | None:
@@ -30,6 +34,17 @@ def sha256_file(path) -> str | None:
         for b in iter(lambda: f.read(1 << 20), b''):
             h.update(b)
     return h.hexdigest()
+
+
+def module_sha256s(module_dir, names=CORE_MODULES) -> dict:
+    """{file name: SHA-256} for every name in ``names`` that exists as a file in ``module_dir``."""
+    d = Path(module_dir)
+    out = {}
+    for n in names:
+        h = sha256_file(d / n)
+        if h is not None:
+            out[n] = h
+    return out
 
 
 def _git(work_dir, *args) -> str | None:

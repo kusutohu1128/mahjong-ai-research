@@ -3,7 +3,10 @@
   2. Window-boundary OOD Critic bootstrap elimination (--fix-boundary-ood).
   3. Forced-intervention GAE cut (--force-yaku-call-frac): pre-t0 invariance to post-t0 off-policy returns + strict call legality.
   4. Periodic named checkpoint saving (save_checkpoint with subdir).
-  5. provenance_meta: SHA-256, Git / non-Git directories, Mahjax versions, multi-level resume lineage.
+  5. provenance_meta: SHA-256, Git / non-Git directories, Mahjax versions, multi-level resume lineage, core-module hashes.
+  6. --train-call-shanten-guard: advance_or_tenpai -> learner AND anc-5 non-advancing call rate exactly 0.0, PASS
+     never removed, stored traj mask = guarded mask; 'off' stores the raw mask and still records the telemetry;
+     anc-5 boost mask = PON / CHI only (no OPEN_KAN); guarded side_run / periodic eval run.
 """
 from __future__ import annotations
 
@@ -23,9 +26,9 @@ import jax.numpy as jnp
 import numpy as np
 from mahjax.common.action import Action
 
-from phase2d_arm_bplusplus_v2 import CKPT_FILES, build, parse_args, save_checkpoint
-from provenance_meta import (ACTOR_CKPT, CRITIC_CKPT, TRAIN_REPORT, git_provenance, lineage_provenance,
-                             mahjax_provenance, sha256_file)
+from phase2d_arm_bplusplus_v2 import CKPT_FILES, build, build_eval, parse_args, save_checkpoint
+from provenance_meta import (ACTOR_CKPT, CORE_MODULES, CRITIC_CKPT, TRAIN_REPORT, git_provenance, lineage_provenance,
+                             mahjax_provenance, module_sha256s, sha256_file)
 
 
 def _legacy_per_player_gae(traj, v4_last, gamma=1.0, lam=0.95):
@@ -179,6 +182,67 @@ class TestStep2Foundation(unittest.TestCase):
             self.assertTrue(np.all((fa >= int(Action.PON)) & (fa <= int(Action.CHI_R_RED))))
             self.assertTrue(np.all(fm[np.arange(len(fa)), fa]))
 
+    def _collect_once(self, extra, seed=123):
+        from fast_mahjax import load_shanten_cache_flat
+        from phase2_ab_trainer import init_grp
+        from phase3_v4_modules import init_actor_v4, init_tile_critic
+
+        args = self._make_args(['--rollout-len', '96', '--anchor-frac', '0', '--self-yaku-call-frac', '1.0', *extra])
+        fns = build(args)
+        sc = load_shanten_cache_flat()
+        k = jax.random.PRNGKey(seed)
+        ap = init_actor_v4(k, 42, 60, 32, 2, 64, 2, 8)
+        cp = init_tile_critic(jax.random.fold_in(k, 1), 64, 32)
+        gp = init_grp(jax.random.fold_in(k, 2))
+        side = fns['init_side'](jax.random.fold_in(k, 3))
+        carry = (*fns['init_carry'](jax.random.fold_in(k, 4)), jax.random.PRNGKey(5), jax.random.key(6, impl='rbg'))
+        _, traj, _, stats = fns['collect'](ap, cp, gp, side, ap, jnp.asarray(False), jnp.zeros((), jnp.float32), sc, carry)
+        return args, fns, sc, ap, side, traj, {k_: float(v) for k_, v in stats.items()}
+
+    def test_6_train_call_shanten_guard(self):
+        from mahjax.common.action import Action as A
+        _, fns_off, _, _, _, traj_off, st_off = self._collect_once([])
+        args, fns, sc, ap, side, traj, st = self._collect_once(['--train-call-shanten-guard', 'advance_or_tenpai'])
+        self.assertEqual((fns_off['guard_mode'], fns['guard_mode']), ('off', 'advance_or_tenpai'))
+        pm = np.asarray(fns['ponchi_mask'])
+        self.assertEqual(set(np.flatnonzero(pm).tolist()),
+                         {int(A.PON), int(A.PON_RED), int(A.CHI_L), int(A.CHI_L_RED), int(A.CHI_M), int(A.CHI_M_RED),
+                          int(A.CHI_R), int(A.CHI_R_RED)})
+        self.assertFalse(bool(pm[int(A.OPEN_KAN)]))
+        # 'off': raw mask stored, guard never cuts, telemetry still measures the (random-init) policy's call quality
+        self.assertEqual(st_off['guard_cut_nodes'], 0.0)
+        self.assertGreater(st_off['lrn_calls'], 0.0)
+        self.assertGreater(st_off['lrn_nonadv_calls'], 0.0)
+        self.assertGreater(st_off['anc5_calls'], 0.0)
+        self.assertAlmostEqual(st_off['lrn_nonadv_call_rate'], st_off['lrn_nonadv_calls'] / st_off['lrn_calls'], places=6)
+        # 'advance_or_tenpai': no learner / anc-5 seat ever takes a non-advancing call
+        self.assertGreater(st['guard_cut_nodes'], 0.0)
+        self.assertEqual(st['lrn_nonadv_calls'], 0.0)
+        self.assertEqual(st['lrn_nonadv_call_rate'], 0.0)
+        self.assertEqual(st['anc5_nonadv_call_rate'], 0.0)
+        self.assertEqual(st['guard_empty_rows'], 0.0)
+        mask, a = np.asarray(traj['mask']), np.asarray(traj['a'])
+        self.assertTrue(np.all(np.take_along_axis(mask, a[..., None], -1)[..., 0]))  # every action legal under eff mask
+        call_rows = mask[..., int(A.PON):int(A.CHI_R_RED) + 1].any(-1)
+        self.assertTrue(np.all(mask[call_rows][:, int(A.PASS)]))  # PASS survives wherever a call survives
+        # the guarded mask on a fresh batch of real states: PASS kept, only call actions removed, rows never empty
+        st_b = side['st']
+        eff, nonadv = (np.asarray(x) for x in jax.jit(fns['call_guard_masks'])(st_b, sc))
+        raw = np.asarray(st_b.legal_action_mask)
+        self.assertTrue(np.all(eff <= raw))
+        removed = raw & ~eff
+        self.assertTrue(np.all(np.isin(np.flatnonzero(removed.any(0)), [75, 76, 77, 78, 79, 80, 81, 82, 83])))
+        self.assertTrue(np.array_equal(eff[:, int(A.PASS)], raw[:, int(A.PASS)]))
+        self.assertTrue(np.all(eff.any(-1) == raw.any(-1)))
+        self.assertTrue(np.array_equal(removed, nonadv))  # advance_or_tenpai: removed set == telemetry set
+        # guarded side_run and periodic eval compile and run
+        side2, _, _ = fns['side_run'](ap, side, jax.random.PRNGKey(7), jax.random.key(8, impl='rbg'), sc)
+        self.assertGreaterEqual(int(side2['count']), 0)
+        ev_args = self._make_args(['--train-call-shanten-guard', 'advance_or_tenpai', '--eval-max-steps', '40'])
+        scs, tm, seat, nst, kc, cnt = build_eval(ev_args)('shanten')(ap, {}, jax.random.split(jax.random.PRNGKey(9), 1), sc)
+        self.assertEqual(np.asarray(scs).shape, (4, 4))
+        self.assertLessEqual(int(nst), 40)
+
     def test_5_periodic_ckpt_subdir(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
@@ -240,6 +304,17 @@ class TestProvenanceMeta(unittest.TestCase):
         self.assertEqual(got, {'mahjax_version': getattr(mahjax, '__version__', None), 'jax_version': jax.__version__,
                                'env_id': 'red_4p', 'round_modes': ['half', 'single']})
         self.assertIsNone(mahjax_provenance()['round_modes'])
+
+    def test_module_sha256s(self):
+        self.assertIn('call_shanten.py', CORE_MODULES)
+        here = Path(__file__).resolve().parent
+        got = module_sha256s(here)
+        self.assertEqual(set(got), {n for n in CORE_MODULES if (here / n).is_file()})
+        for n, h in got.items():
+            self.assertEqual(h, hashlib.sha256((here / n).read_bytes()).hexdigest())
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / 'risk_decode.py').write_bytes(b'x')
+            self.assertEqual(module_sha256s(td), {'risk_decode.py': hashlib.sha256(b'x').hexdigest()})
 
     def test_lineage_no_resume(self):
         self.assertEqual(lineage_provenance('', 123.456), {
