@@ -1,0 +1,103 @@
+{
+  "challenger": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/step7_pool_dora_2h/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "baseline": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/step5_pool_45m/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "risk_decode": {
+    "risk_alpha_sh1": -1.0,
+    "risk_alpha_tenpai": 0.0,
+    "risk_threat_thresh": 0.0
+  },
+  "protocol": {
+    "seeds": 1024,
+    "hanchans": 4096,
+    "seed_base": 70000000,
+    "completed_hanchans": 4096,
+    "max_steps_used": 1479
+  },
+  "stats": {
+    "mean_rank": 2.505,
+    "rank_ci95_bootstrap": [
+      2.47448,
+      2.53552
+    ],
+    "mean_tenhou_pt": 0.1483,
+    "tenhou_pt_ci95_bootstrap": [
+      -2.2192,
+      2.516
+    ],
+    "p_two_sided_vs_2.5": 0.7576,
+    "rank_rate_1234": [
+      0.24036,
+      0.26013,
+      0.25366,
+      0.24585
+    ]
+  },
+  "telemetry": {
+    "kyoku": 43436,
+    "win_rate": 0.20142,
+    "deal_in_rate": 0.11256,
+    "riichi_rate": 0.26015,
+    "call_rate": 0.27779,
+    "defense_vs_opp_riichi": {
+      "nontenpai_discards": 113653,
+      "nontenpai_has_genbutsu": 96702,
+      "nontenpai_genbutsu_choice_rate": 0.80864,
+      "nontenpai_nongenbutsu_discards": 35456,
+      "dealin_from_nontenpai_nongenbutsu_cnt": 1054,
+      "dealin_rate_per_nongenbutsu_discard": 0.02973,
+      "dealin_into_riichi_any_cnt": 2916,
+      "dealin_into_riichi_per_kyoku": 0.06713
+    }
+  },
+  "devices": [
+    "cuda:0"
+  ],
+  "elapsed_sec": 179.38,
+  "provenance": {
+    "git": {
+      "git_commit": null,
+      "git_dirty": null
+    },
+    "script_sha256": "88786b722cf24f0bbfe58f369068173e42df0f80b6280b7ba846435c0d9b42ce",
+    "mahjax": {
+      "mahjax_version": "0.3.3",
+      "jax_version": "0.10.2",
+      "env_id": "red_4p",
+      "round_modes": [
+        "half"
+      ]
+    },
+    "challenger_sha256": "aedca2fac53c1a6ea24f55a29aa717d8814ac60c912505b904a85f9715199d57",
+    "baseline_sha256": "d499d1474625d8e7156065350dbbe19f48d3d79f179b046b3045c150e98f321c"
+  }
+}

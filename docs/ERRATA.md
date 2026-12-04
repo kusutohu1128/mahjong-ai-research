@@ -20,6 +20,7 @@ Corrections to published code and results. Entries are never removed; affected r
 | `phase3_bplusplus_v5_crn_v2_2h` | 0.20 / 60 |
 | `phase3_v6_moe_crn_60m_colab` | 0.20 / 60 |
 | `step4_ctrl_45m`, `step4_treat_45m`, `step5_pool_45m`, `step6_pool_fcall25_45m` | 0.20 / 60 |
+| `step7_pool_dora_2h` (already running when E1 was fixed) | 0.20 / 60 |
 
 These checkpoints were trained against a mis-specified opponent mix. Comparisons among them (all share the defect) remain internally consistent, but none of them tests the opponent design described in the text, and the size of the effect on playing strength is unknown. They have not been rerun. Runs without `--self-def-frac` (B++ v1-v4.1 and earlier) are unaffected.
 

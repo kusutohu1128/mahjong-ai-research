@@ -1,0 +1,103 @@
+{
+  "challenger": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/step7_pool_dora_2h/ckpt_it1470_5401s/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "baseline": {
+    "path": "<WORKSPACE>/colab_mahjax_v1/phase3_bplusplus_v5_crn_v2_2h/actor_params_Bplusplus_v2.pkl",
+    "desc": "attn-v4-v5 d192x8 h384 H6x16 2,219,427p",
+    "risk_alpha": 0.0,
+    "arch": {
+      "obs_version": "v5",
+      "tile_channels": 42,
+      "glob_dim": 60,
+      "d_model": 192,
+      "n_blocks": 8,
+      "hidden": 384,
+      "attn_heads": 6,
+      "attn_dk": 16
+    },
+    "params": 2219427
+  },
+  "risk_decode": {
+    "risk_alpha_sh1": -1.0,
+    "risk_alpha_tenpai": 0.0,
+    "risk_threat_thresh": 0.0
+  },
+  "protocol": {
+    "seeds": 1024,
+    "hanchans": 4096,
+    "seed_base": 70000000,
+    "completed_hanchans": 4096,
+    "max_steps_used": 1449
+  },
+  "stats": {
+    "mean_rank": 2.46887,
+    "rank_ci95_bootstrap": [
+      2.43774,
+      2.49927
+    ],
+    "mean_tenhou_pt": 3.1696,
+    "tenhou_pt_ci95_bootstrap": [
+      0.8459,
+      5.5536
+    ],
+    "p_two_sided_vs_2.5": 0.0462,
+    "rank_rate_1234": [
+      0.24451,
+      0.27246,
+      0.25269,
+      0.23035
+    ]
+  },
+  "telemetry": {
+    "kyoku": 42522,
+    "win_rate": 0.21671,
+    "deal_in_rate": 0.10794,
+    "riichi_rate": 0.27786,
+    "call_rate": 0.28743,
+    "defense_vs_opp_riichi": {
+      "nontenpai_discards": 112743,
+      "nontenpai_has_genbutsu": 96012,
+      "nontenpai_genbutsu_choice_rate": 0.78844,
+      "nontenpai_nongenbutsu_discards": 37043,
+      "dealin_from_nontenpai_nongenbutsu_cnt": 1079,
+      "dealin_rate_per_nongenbutsu_discard": 0.02913,
+      "dealin_into_riichi_any_cnt": 3170,
+      "dealin_into_riichi_per_kyoku": 0.07455
+    }
+  },
+  "devices": [
+    "cuda:0"
+  ],
+  "elapsed_sec": 165.07,
+  "provenance": {
+    "git": {
+      "git_commit": null,
+      "git_dirty": null
+    },
+    "script_sha256": "88786b722cf24f0bbfe58f369068173e42df0f80b6280b7ba846435c0d9b42ce",
+    "mahjax": {
+      "mahjax_version": "0.3.3",
+      "jax_version": "0.10.2",
+      "env_id": "red_4p",
+      "round_modes": [
+        "half"
+      ]
+    },
+    "challenger_sha256": "98b31f78fc877e98ad9b45dd9f26c70980d9d4fb674e03b682bf1d1f09903d3c",
+    "baseline_sha256": "c61dbcd4d7a651494f08c88dbb9cabcb85036ff6aefafa891cd9461df30d3f72"
+  }
+}

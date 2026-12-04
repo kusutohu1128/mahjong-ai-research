@@ -29,8 +29,8 @@ In both protocols one seed is one Duplicate block: the same wall is played 4 tim
 ### Recorded usage (saved reports)
 
 - **Training Dev (90M).** Every Phase 2 / 2B / 2C / 2D / 3 trainer report records `eval_seed_base = 90000000`, `eval_seeds = 32` (the `phase2_smoke` runs used 8). These numbers guide training and are not strength claims.
-- **Internal Dev Ladder (70M).** 10 ladder comparisons plus one self-play diagnostic (`diag_step5_selfplay_crnv2_4096h.json`), all on the full 1,024 seeds, all on 2026-12-04, no multiplicity correction.
-- **Dev-100 (1M, key 2026120301).** 31 saved reports: 1 × 10 blocks, 16 × 25 blocks, 10 × 100 blocks. Shorter runs are prefixes of the same range (`1,000,000 .. 1,000,009` and `.. 1,000,024`), so all of them overlap. Checkpoints, inference settings (`risk_alpha` sweeps) and training choices were selected on this set.
+- **Internal Dev Ladder (70M).** 15 ladder comparisons (including five for `step7_pool_dora_2h`: four checkpoints vs `step5_pool`, and `it1470` vs `crnv2_2h`) plus one self-play diagnostic (`diag_step5_selfplay_crnv2_4096h.json`), all on the full 1,024 seeds, all on 2026-12-04, no multiplicity correction.
+- **Dev-100 (1M, key 2026120301).** 29 saved reports: 1 × 10 blocks, 16 × 25 blocks, 12 × 100 blocks (the two newest are `step7_pool_dora_2h` `it1470` at `alpha=0` and `alpha=60`). The previous revision of this ledger said 31, which did not match its own breakdown (1 + 16 + 10 = 27); a recount of the saved `eval_mortal*.json` reports gives 27 before the `step7` runs. Shorter runs are prefixes of the same range (`1,000,000 .. 1,000,009` and `.. 1,000,024`), so all of them overlap. Checkpoints, inference settings (`risk_alpha` sweeps) and training choices were selected on this set.
 - **2026-12-04 holdout (2M, key 2026120401).** Exactly four reports: `crnv2_2h` and `step5_pool`, each at `alpha=0` and `alpha=60`. The two checkpoints were chosen after seeing development results, and the v5 initial checkpoint was not run. The range is retired: any further run on it would be development use.
 
 ## Other fixed seeds (not evaluation walls) / 評価牌山以外の固定seed
