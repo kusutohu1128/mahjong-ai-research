@@ -60,3 +60,5 @@ Updated B++ trainer/launcher/v4 module sources, the new Soft-MoE module (`phase3
 ## December 4 corrections
 
 After an external code review, `risk_decode.py` (single shared risk-decoding implementation), `check_risk_decode.py` and `paired_block_diff.py` were added, the CRN documentation was corrected, and [ERRATA](ERRATA.md) was created. Published result JSONs were not altered.
+
+`provenance_meta.py` was then added so that new result JSONs record the code commit, script / checkpoint SHA-256, Mahjax / JAX versions and (for training) the resume lineage with cumulative training time ([E5](ERRATA.md)). `provenance.lineage.parent_dir` is a machine-local path and is sanitized like `args` before publication. The [seed ledger](SEED_LEDGER.md) records every evaluation seed range and its status.

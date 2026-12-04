@@ -97,6 +97,7 @@ from phase2d_arm_bplusplus_v2 import (  # noqa: E402  (B++ v2 / v3 attn, any siz
     actor_apply_v2, actor_trunk_v2, attn_obs_dims_of, aux_def_apply_v2, count_params, infer_arch_v2, is_attn_params)
 from phase3_v4_modules import actor_apply_v4, actor_trunk_v4, is_v4_actor_params  # noqa: E402  (B++ v4 def-gated actor)
 from risk_decode import apply_deal_in_risk  # noqa: E402  (shared with the trainer and the ladder)
+from provenance_meta import git_provenance, mahjax_provenance  # noqa: E402
 
 TAG = '[MJX-vs-MORTAL]'
 NUM_ACTIONS = int(Action.NUM_ACTION)  # 87
@@ -1448,6 +1449,8 @@ def main():
         'protocol': '1v3 Duplicate (libriichi OneVsThree): each block seed played 4x, challenger rotated over seats 0..3',
         'tenhou_pt_table': TENHOU_PT.tolist(),
         'env': {'python': platform.python_version(), 'jax': jax.__version__, 'cpus': os.cpu_count()},
+        'provenance': {'git': git_provenance(_HERE), 'script_sha256': sha256_file(__file__),
+                       'mahjax': mahjax_provenance('red_4p')},
     }
     ok = True
 

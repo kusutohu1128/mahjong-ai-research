@@ -3,10 +3,15 @@
   2. Window-boundary OOD Critic bootstrap elimination (--fix-boundary-ood).
   3. Forced-intervention GAE cut (--force-yaku-call-frac): pre-t0 invariance to post-t0 off-policy returns + strict call legality.
   4. Periodic named checkpoint saving (save_checkpoint with subdir).
+  5. provenance_meta: SHA-256, Git / non-Git directories, Mahjax versions, multi-level resume lineage.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +24,8 @@ import numpy as np
 from mahjax.common.action import Action
 
 from phase2d_arm_bplusplus_v2 import CKPT_FILES, build, parse_args, save_checkpoint
+from provenance_meta import (ACTOR_CKPT, CRITIC_CKPT, TRAIN_REPORT, git_provenance, lineage_provenance,
+                             mahjax_provenance, sha256_file)
 
 
 def _legacy_per_player_gae(traj, v4_last, gamma=1.0, lam=0.95):
@@ -180,6 +187,106 @@ class TestStep2Foundation(unittest.TestCase):
             for nm in CKPT_FILES:
                 self.assertTrue((out / nm).exists())
                 self.assertTrue((out / 'ckpt_it10_30s' / nm).exists())
+
+
+class TestProvenanceMeta(unittest.TestCase):
+    @staticmethod
+    def _run(root: Path, name: str, train_sec, resume='', ckpt=True, in_features=True):
+        d = root / name
+        d.mkdir()
+        rep = {'args': {'resume_dir': '' if in_features else resume}, 'features': {'resume': None}}
+        if in_features and resume:
+            rep['features']['resume'] = {'dir': resume}
+        if train_sec is not None:
+            rep['train_sec_used'] = train_sec
+        (d / TRAIN_REPORT).write_text(json.dumps(rep))
+        if ckpt:
+            (d / ACTOR_CKPT).write_bytes(b'actor-' + name.encode())
+            (d / CRITIC_CKPT).write_bytes(b'critic-' + name.encode())
+        return d
+
+    def test_sha256_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / 'x.bin'
+            f.write_bytes(b'mahjong' * 300000)
+            self.assertEqual(sha256_file(f), hashlib.sha256(f.read_bytes()).hexdigest())
+            self.assertEqual(sha256_file(str(f)), sha256_file(f))
+            self.assertIsNone(sha256_file(Path(td) / 'missing.bin'))
+            self.assertIsNone(sha256_file(''))
+            self.assertIsNone(sha256_file(td))
+
+    def test_git_provenance_non_git_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(git_provenance(td), {'git_commit': None, 'git_dirty': None})
+            self.assertEqual(git_provenance(Path(td) / 'does_not_exist'), {'git_commit': None, 'git_dirty': None})
+
+    @unittest.skipUnless(shutil.which('git'), 'git not installed')
+    def test_git_provenance_repo(self):
+        with tempfile.TemporaryDirectory() as td:
+            g = ['git', '-C', td, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+            subprocess.run(['git', 'init', '-q', td], check=True)
+            self.assertEqual(git_provenance(td), {'git_commit': None, 'git_dirty': None})  # no commit yet
+            (Path(td) / 'a.txt').write_text('a')
+            subprocess.run(g + ['add', 'a.txt'], check=True)
+            subprocess.run(g + ['commit', '-q', '-m', 'init'], check=True)
+            head = subprocess.run(['git', '-C', td, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(git_provenance(td), {'git_commit': head, 'git_dirty': False})
+            (Path(td) / 'a.txt').write_text('b')
+            self.assertEqual(git_provenance(td), {'git_commit': head, 'git_dirty': True})
+
+    def test_mahjax_provenance(self):
+        import mahjax
+        got = mahjax_provenance('red_4p', ('half', 'single'))
+        self.assertEqual(got, {'mahjax_version': getattr(mahjax, '__version__', None), 'jax_version': jax.__version__,
+                               'env_id': 'red_4p', 'round_modes': ['half', 'single']})
+        self.assertIsNone(mahjax_provenance()['round_modes'])
+
+    def test_lineage_no_resume(self):
+        self.assertEqual(lineage_provenance('', 123.456), {
+            'parent_dir': None, 'parent_actor_sha256': None, 'parent_critic_sha256': None,
+            'parent_cumulative_train_sec': 0.0, 'cumulative_lineage_train_sec': 123.5, 'lineage_chain_complete': True})
+
+    def test_lineage_multi_level_chain(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            a = self._run(root, 'a', 100.0)
+            b = self._run(root, 'b', 200.5, resume=str(a))
+            c = self._run(root, 'c', 300.2, resume=str(b), in_features=False)  # older layout: args.resume_dir only
+            got = lineage_provenance(str(c), 50.04)
+            self.assertEqual(got['parent_dir'], str(c))
+            self.assertEqual(got['parent_actor_sha256'], hashlib.sha256(b'actor-c').hexdigest())
+            self.assertEqual(got['parent_critic_sha256'], hashlib.sha256(b'critic-c').hexdigest())
+            self.assertAlmostEqual(got['parent_cumulative_train_sec'], 600.7, places=6)
+            self.assertAlmostEqual(got['cumulative_lineage_train_sec'], 650.7, places=6)
+            self.assertTrue(got['lineage_chain_complete'])
+            self.assertAlmostEqual(lineage_provenance(a, 0.0)['parent_cumulative_train_sec'], 100.0, places=6)
+
+    def test_lineage_broken_chain(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b = self._run(root, 'b', 200.0, resume=str(root / 'gone'))  # ancestor report missing
+            c = self._run(root, 'c', 300.0, resume=str(b))
+            got = lineage_provenance(c, 10.0)
+            self.assertFalse(got['lineage_chain_complete'])
+            self.assertAlmostEqual(got['parent_cumulative_train_sec'], 500.0, places=6)
+            self.assertAlmostEqual(got['cumulative_lineage_train_sec'], 510.0, places=6)
+            d = self._run(root, 'd', None, ckpt=False)  # report without train_sec_used, no checkpoints
+            got = lineage_provenance(d, 1.0)
+            self.assertFalse(got['lineage_chain_complete'])
+            self.assertEqual(got['parent_cumulative_train_sec'], 0.0)
+            self.assertIsNone(got['parent_actor_sha256'])
+            got = lineage_provenance(root / 'never_existed', 1.0)
+            self.assertFalse(got['lineage_chain_complete'])
+            self.assertEqual(got['cumulative_lineage_train_sec'], 1.0)
+
+    def test_lineage_cycle_terminates(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            a = self._run(root, 'a', 10.0, resume=str(root / 'b'))
+            self._run(root, 'b', 20.0, resume=str(a))
+            got = lineage_provenance(a, 0.0)
+            self.assertFalse(got['lineage_chain_complete'])
+            self.assertAlmostEqual(got['parent_cumulative_train_sec'], 30.0, places=6)
 
 
 if __name__ == '__main__':

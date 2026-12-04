@@ -45,6 +45,7 @@ from phase2d_arm_bplusplus_v2 import (  # noqa: E402
 )
 from phase3_v4_modules import actor_trunk_v4, is_v4_actor_params  # noqa: E402
 from risk_decode import apply_deal_in_risk, cur_shanten_of  # noqa: E402
+from provenance_meta import git_provenance, mahjax_provenance, sha256_file  # noqa: E402
 
 TENHOU_PT = np.array([90.0, 45.0, 0.0, -135.0], dtype=np.float64)
 
@@ -219,6 +220,9 @@ def main():
     ap.add_argument('--max-steps', type=int, default=3000)
     ap.add_argument('--out-json', type=str, default='')
     args = ap.parse_args()
+    provenance = {'git': git_provenance(_HERE), 'script_sha256': sha256_file(__file__),
+                  'mahjax': mahjax_provenance('red_4p', ['half']),
+                  'challenger_sha256': sha256_file(args.challenger), 'baseline_sha256': sha256_file(args.baseline)}
 
     t0 = time.perf_counter()
     chal_p = _load_pkl(args.challenger)
@@ -306,6 +310,7 @@ def main():
         },
         'devices': [str(d) for d in jax.devices()],
         'elapsed_sec': round(elapsed, 2),
+        'provenance': provenance,
     }
     print(f'[LADDER] {4 * S} hanchans ({S} seeds) in {elapsed:.1f}s | '
           f'rank={report["stats"]["mean_rank"]:.4f} CI={report["stats"]["rank_ci95_bootstrap"]} '

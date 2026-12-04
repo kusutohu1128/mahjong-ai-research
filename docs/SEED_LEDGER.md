@@ -1,0 +1,56 @@
+# Seed ledger / 評価seed台帳
+
+Every evaluation wall-seed range used or reserved by this project, with its status. A range is never reused for a different purpose, and a holdout is never returned to ACTIVE after it has been run. Last updated 2026-12-04 (JST).
+
+評価に使う牌山seed範囲の台帳。用途の異なる範囲を流用しない。一度実行したHoldoutはACTIVEに戻さない。
+
+## Namespaces / seed空間
+
+Two independent wall generators are in use. Numbers only need to be unique within one namespace.
+
+| Namespace | Generator | Used by |
+| --- | --- | --- |
+| Mahjax | `jax.random.PRNGKey(seed)`, environment `red_4p` (`round_mode='half'` for evaluation) | trainers' periodic evaluation, `eval_ladder_mahjax.py`, Mahjax parity self-test |
+| libriichi | `arena.py_vs_py(seed_start=(seed, seed_key), ...)`; a wall is identified by the pair `(seed, seed_key)` | `eval_vs_mortal_libriichi.py` (1 challenger vs 3× Mortal V4) |
+
+In both protocols one seed is one Duplicate block: the same wall is played 4 times with the challenger rotated over the four seats.
+
+## Evaluation ranges / 評価seed範囲
+
+| Range | `seed_key` | Namespace | Purpose / 用途 | Size | Status |
+| --- | --- | --- | --- | --- | --- |
+| `90,000,000 + i`, `i < eval_seeds` (`eval_seed_base`; default 32 seeds: `90,000,000 .. 90,000,031`) | - | Mahjax | Periodic internal evaluation during training (vs Shanten-Greedy, PPO v2, Arm B, previous champion) / 学習中の定期内部評価 | 32 seeds = 128 hanchans per opponent per checkpoint | **ACTIVE (Training Dev)** |
+| `70,000,000 .. 70,001,023` | - | Mahjax | Pure-JAX internal Duplicate ladder `eval_ladder_mahjax.py` (`--seed-base 70000000`) / 純JAX内部ラダー | 1,024 seeds = 4,096 hanchans | **ACTIVE (Internal Dev Ladder)** |
+| `1,000,000 .. 1,000,099` | `2026120301` | libriichi | External development set vs 3× Mortal V4 (Dev-100) / 対3×Mortal V4 外部開発セット | 100 blocks = 400 hanchans | **ACTIVE DEV** - reused many times; never the final basis for adopting a model / 複数回再利用済み・モデル採択の最終根拠には使わない |
+| `1,100,000 .. 1,100,999` | `2026120501` | libriichi | Large external development set vs 3× Mortal V4 (Dev-1000), sized to resolve mean-rank differences of about 0.06 / 順位差 ≈0.06 検出用 | 1,000 blocks = 4,000 hanchans | **RESERVED (Large External Dev)** - not yet run |
+| `2,000,000 .. 2,000,099` | `2026120401` | libriichi | 2026-12-04 holdout vs 3× Mortal V4 | 100 blocks = 400 hanchans | **CONSUMED / RETIRED** - run 4 times on 2026-12-04 (2 checkpoints × 2 inference settings) |
+| `3,000,000 .. 3,000,999` | `2026120601` | libriichi | Next sealed holdout vs 3× Mortal V4 / 次回封印Holdout | 1,000 blocks = 4,000 hanchans | **RESERVED SEALED HOLDOUT** - not yet run |
+
+### Recorded usage (saved reports)
+
+- **Training Dev (90M).** Every Phase 2 / 2B / 2C / 2D / 3 trainer report records `eval_seed_base = 90000000`, `eval_seeds = 32` (the `phase2_smoke` runs used 8). These numbers guide training and are not strength claims.
+- **Internal Dev Ladder (70M).** 10 ladder comparisons plus one self-play diagnostic (`diag_step5_selfplay_crnv2_4096h.json`), all on the full 1,024 seeds, all on 2026-12-04, no multiplicity correction.
+- **Dev-100 (1M, key 2026120301).** 31 saved reports: 1 × 10 blocks, 16 × 25 blocks, 10 × 100 blocks. Shorter runs are prefixes of the same range (`1,000,000 .. 1,000,009` and `.. 1,000,024`), so all of them overlap. Checkpoints, inference settings (`risk_alpha` sweeps) and training choices were selected on this set.
+- **2026-12-04 holdout (2M, key 2026120401).** Exactly four reports: `crnv2_2h` and `step5_pool`, each at `alpha=0` and `alpha=60`. The two checkpoints were chosen after seeing development results, and the v5 initial checkpoint was not run. The range is retired: any further run on it would be development use.
+
+## Other fixed seeds (not evaluation walls) / 評価牌山以外の固定seed
+
+| Seed | Where | Role |
+| --- | --- | --- |
+| `777` (`--parity-seed`, `--parity-games 2` -> `PRNGKey(777)`, `PRNGKey(778)`; `numpy.default_rng(777)`) | `eval_vs_mortal_libriichi.py --self-test` | Parity check of the mjai state tracker / features / action mapping against true Mahjax states. Only executed with `--self-test`; the saved arena reports record the default but did not run it (`self_test: false`). |
+| `12345` | trainers, `grp_val_r2` | Fixed key for GRP validation R² on the side buffer. |
+| `20261203` | `eval_vs_mortal_libriichi.py` `block_stats` | Bootstrap resampling RNG (10,000 resamples). |
+| `20261204` | `eval_ladder_mahjax.py`, `paired_block_diff.py` | Bootstrap resampling RNG (10,000 resamples). |
+| `20261202` .. `20261206` (`--seed`) | trainers | Training seeds: PPO / Phase 2 (`20261202`), B++ v2-v5 lineage and `v6-MoE` (`20261203`), `step4_*` (`20261204`), `step5_pool`, `step6_pool_fcall25` (`20261205`), `step7_pool_dora_2h` (`20261206`). Training walls come from `jax.random.split` of `PRNGKey(seed)`, not from the integer ranges above. |
+
+## Rules / 運用ルール
+
+1. **Register before use.** A new range is added to this table, with purpose and status, before the first run. Smoke tests and debugging use seeds outside every range listed here.
+2. **Dev sets are for development.** Results on Training Dev, the Internal Dev Ladder, Dev-100 and Dev-1000 may be reused freely, but are reported as development results and are not the final basis for adopting a model.
+3. **Sealed holdout protocol** (`3,000,000 .. 3,000,999`, key `2026120601`):
+   - Before the run, pre-register in this file (or a linked, dated document) the SHA-256 of every actor file to be evaluated, one inference setting per actor (e.g. `risk_alpha` and all other risk-decoding flags), the block count (1,000) and the primary metric (paired mean-rank difference with a block bootstrap interval).
+   - Include the `v5` initial 45-minute checkpoint as the baseline.
+   - Run each registered (actor, setting) pair exactly once. No re-runs after seeing results, no additional settings.
+   - Publish every pre-registered result, including unfavourable ones, then mark the range **CONSUMED / RETIRED**.
+4. **Retired ranges stay retired.** Re-running a consumed holdout is development use and must be labelled as such.
+5. **Provenance.** Each evaluation report records its seed range in `args` / `protocol`, and, from 2026-12-04 onward, `provenance` (code commit, script SHA-256, checkpoint SHA-256, Mahjax / JAX versions). Earlier reports were not regenerated; see [ERRATA](ERRATA.md).

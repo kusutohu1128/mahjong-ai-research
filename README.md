@@ -6,7 +6,7 @@ An independent research project using four-player Japanese riichi mahjong as a t
 
 **Research update: 2026-12-04 (JST).** From-scratch JAX self-play remains weaker than three frozen Mortal V4 opponents: on 400-game external evaluations the policies sit at mean rank about 2.79-2.93 (2.50 = equal strength), and no difference between our own checkpoints is resolved at this sample size (100 wall-seed blocks detect only differences above roughly 0.18). Internal and external results disagree: on a 4,096-game internal ladder the newest policy (`step5_pool`) beats its predecessors, but against Mortal V4 on the development set it is not better than the much earlier v5 initial checkpoint (paired difference -0.025 at `alpha=0`, +0.055 at `alpha=60`, both intervals include zero). A separate holdout (`seed_start=2000000`) was run four times (two checkpoints x two inference settings, chosen after development results): 2.7900-2.8325. **Erratum:** all v5-lineage training runs used a mis-specified defensive-opponent penalty (tsumogiri was never penalised) and the CRN target was wrongly described as unbiased; see [errata](docs/ERRATA.md). Evaluation numbers are unaffected; the runs have not been repeated.
 
-日本語: [最新の研究概要 (12/04)](docs/MAHJAX_RESEARCH_20261204.md) · [12月3日の研究](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md)
+日本語: [最新の研究概要 (12/04)](docs/MAHJAX_RESEARCH_20261204.md) · [12月3日の研究](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md) · [Seed台帳](docs/SEED_LEDGER.md)
 
 ## December 4: holdout external evaluation and 4,096-game ladder
 
@@ -104,6 +104,7 @@ All arms used approximately 600 s of measured training time, excluding compilati
 | [colab_mahjax_v1/results/](colab_mahjax_v1/results/) | Saved numerical reports from completed experiments |
 | [research_os/](research_os/) | Frozen experiment DAG, verdict rules, INVALID vs FAIL separation and mock tests |
 | [docs/MAHJAX_RESEARCH_20261202.md](docs/MAHJAX_RESEARCH_20261202.md) | Current findings, limitations and proposed TPU roadmap |
+| [docs/SEED_LEDGER.md](docs/SEED_LEDGER.md) | Evaluation seed ranges, their status (active / reserved / retired) and the sealed-holdout pre-registration rules |
 | [docs/RESULTS.md](docs/RESULTS.md) | Earlier CNN/Transformer, distillation and Mortal fine-tuning studies (Nov 17 cutoff) |
 | [docs/README_20261119.md](docs/README_20261119.md) | Previous research overview and source map |
 
@@ -127,6 +128,6 @@ A proposed six-month program would begin with compatibility and throughput bench
 
 ## Research integrity and publication
 
-The project uses frozen baselines, seed-clustered comparisons, separated development/holdout evaluations, and explicit acceptance gates. Prior Mortal-initialized research did not produce an accepted stronger model. For example, Oracle RL v4 finished a 1,024-game holdout with mean rank 2.5107 (baseline 2.5000). A failed hypothesis is a research result, not a reason to hide the experiment.
+The project uses frozen baselines, seed-clustered comparisons, separated development/holdout evaluations, and explicit acceptance gates. Evaluation seed ranges and holdout status are tracked in the [seed ledger](docs/SEED_LEDGER.md); the December 4 holdout range is retired. Prior Mortal-initialized research did not produce an accepted stronger model. For example, Oracle RL v4 finished a 1,024-game holdout with mean rank 2.5107 (baseline 2.5000). A failed hypothesis is a research result, not a reason to hide the experiment.
 
 This repository is a curated public research source showcase. Private credentials, cloud account identifiers, third-party weights, full traces and checkpoint binaries are excluded. No project-wide license grant is implied; third-party dependencies retain their own licenses. See [provenance](docs/PROVENANCE.md).

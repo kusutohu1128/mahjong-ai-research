@@ -46,6 +46,14 @@ All CRN runs published so far (`v5_crn_90m`, `v5_crn_v2_2h`, `v6_moe_crn_60m`) u
 - The lead paragraph emphasised the best of four holdout numbers. The holdout was run on two checkpoints x two inference settings chosen after seeing development results; the v5 initial checkpoint was not run on it.
 - Internal ladder and external results disagree in places: `step5_pool` beats `crnv2_2h` on the ladder, but on the 400-game development set against Mortal V4 its point estimate is not better than the much earlier v5 initial checkpoint (see the December 4 update).
 
+## E5: result JSONs lacked code / checkpoint provenance (fixed for new outputs, old JSONs not regenerated)
+
+Until 2026-12-04 the result JSONs did not record the code commit, the parent-checkpoint hash or the training time accumulated over the resume chain, so the "training time" of a continued run excluded its ancestors.
+
+- **Fix (new outputs only).** `colab_mahjax_v1/provenance_meta.py` adds a `provenance` block to the reports of `phase2d_arm_bplusplus_v2.py`, `eval_ladder_mahjax.py` and `eval_vs_mortal_libriichi.py`: Git commit and dirty flag (`null` outside a Git checkout), script SHA-256, Mahjax / JAX versions, environment id and round modes; the ladder also records both actor SHA-256s, the trainer the `risk_decode.py` SHA-256. The trainer additionally records `provenance.lineage` (parent actor / critic SHA-256, ancestors' summed `train_sec_used`, `lineage_chain_complete`) and a top-level `cumulative_lineage_train_sec`. Values are captured at start-up, so they describe the code and parent checkpoint actually loaded.
+- **Existing JSONs are unchanged.** Cumulative times for the published v5 lineage were reconstructed from the saved reports and are tabulated in the [December 4 update](MAHJAX_RESEARCH_20261204.md) (`step5_pool`: 31,505.3 s along the resume chain; 33,305.6 s including the B+ anchor opponent). `step7_pool_dora_2h` was started before this change and its report will not contain the new fields.
+- **Limits.** Runs resumed from `/content/resume` on Colab (`v6-MoE`, B++ v3 continuation) cannot be traced; the lineage walk reports `lineage_chain_complete: false` in such cases. Frozen opponents (`--anchor-params`, `--arm-b-params`, `--arm-bplus-params`) are recorded by path only, not by hash.
+
 ## Open items
 
-Remaining hard-coded context indices (`ctx[:, 4..7]`, layout documented at `CTX_DIM` in `phase2_ab_trainer.py`) are unchanged. Result JSONs do not yet record the code commit, parent-checkpoint hash or cumulative lineage training time.
+Remaining hard-coded context indices (`ctx[:, 4..7]`, layout documented at `CTX_DIM` in `phase2_ab_trainer.py`) are unchanged. Frozen training / evaluation opponents are identified by path, not SHA-256. Evaluation seed ranges and holdout status are tracked in the [seed ledger](SEED_LEDGER.md).

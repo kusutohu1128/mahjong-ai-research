@@ -74,7 +74,41 @@
 | `step5_pool` 45m | RTX 3080 Ti | 2,219,427 | 2,701.4秒 | 388,489 | 1.7812 |
 | `step6_pool_fcall25` 45m | RTX 3080 Ti | 2,219,427 | 2,702.1秒 | 390,813 | 1.7891 |
 
-時間はJITコンパイルと評価を除く。局episodeは半荘数ではない。いずれも単一系統の継続チェックポイントを用いた実験であり、複数独立学習seedによる完全アブレーションは未実施。
+時間はJITコンパイルと評価を除く。局episodeは半荘数ではない。いずれも単一系統の継続チェックポイントを用いた実験であり、複数独立学習seedによる完全アブレーションは未実施。「当該段階の学習時間」は親チェックポイントまでの学習時間を含まない（次節）。
+
+## 系統累積学習時間と対戦相手プール先行モデルの学習時間
+
+各学習レポートの `train_sec_used`（JITコンパイル・評価を除く学習時間）を、`features.resume.dir` に記録された親ディレクトリを辿って合算した。`v5` 初期45mは `--resume-dir` なし（ランダム初期化）で、Phase 2のモデルからパラメータは継承していない。計算機はすべてRTX 3080 Ti。
+
+| モデル | 学習ラン | 親 | 当該段階 `train_sec_used` | 系統累積 |
+| --- | --- | --- | ---: | ---: |
+| `v5` 初期 45m | `phase3_bplusplus_v5_local_2700s` | なし | 2,700.4秒 | 2,700.4秒（0.75時間） |
+| `v5` +3h | `phase3_bplusplus_v5_cont3h` | `v5` 初期 45m | 10,800.6秒 | 13,501.0秒（3.75時間） |
+| `v5` CRN初版 90m | `phase3_bplusplus_v5_crn_90m` | `v5` +3h | 5,402.3秒 | 18,903.3秒（5.25時間） |
+| `v5` CRN強化 2h (`crnv2_2h`) | `phase3_bplusplus_v5_crn_v2_2h` | CRN初版 90m | 7,200.6秒 | 26,103.9秒（7.25時間） |
+| `step4_ctrl` 45m | `step4_ctrl_45m` | `crnv2_2h` | 2,702.1秒 | 28,806.0秒（8.00時間） |
+| `step4_treat` 45m | `step4_treat_45m` | `crnv2_2h` | 2,700.0秒 | 28,803.9秒（8.00時間） |
+| **`step5_pool` 45m** | `step5_pool_45m` | `step4_treat` | 2,701.4秒 | **31,505.3秒（8.75時間）** |
+| `step6_pool_fcall25` 45m | `step6_pool_fcall25_45m` | `step4_treat` | 2,702.1秒 | 31,506.0秒（8.75時間） |
+
+各段階のJITコンパイル（114〜544秒）と定期評価の時間は含まない。`v6-MoE` CRN 60m（3,604.4秒、Colab L4）は親が `/content/resume` としか記録されておらず、系統を辿れない（親の学習時間は不明）。
+
+学習ロールアウトまたは定期内部評価に登場する、`v5` 系統とは別に学習した先行モデルは以下。いずれもゼロから学習しており、`v5` 系統のパラメータには入っていない。
+
+| 先行モデル | 学習ラン | 学習時間 | `v5` 系統での役割 |
+| --- | --- | ---: | --- |
+| B+ 30m | `phase2b_bplus_1800s` | 1,800.3秒（`train_sec_used`、Colab T4） | **学習ロールアウトの凍結相手**（call-style anchor、`--anchor-params`、`anchor_frac=0.2`：PFSP側の対局のうち20%で相手3席をB+が担当）。`v5` 初期45m〜`step4_*` の全段階で使用。`step5_pool` / `step6_pool_fcall25` 自体は `anchor_frac=0.0` だが、親の `step4_treat` までは使用 |
+| B++ v1.2 30m | `phase2c_bplusplus_v12_1800s` | 1,806.5秒（`train_sec_used`、Colab T4） | 定期内部評価の相手（`vs_bplus`、"previous champion"）のみ |
+| Phase 2 Arm B 10m | `phase2_ab_600s` | 601.6秒（`train_sec_used`、機種は `cuda:0` とのみ記録） | 定期内部評価の相手（`vs_armb`）のみ |
+| PPO v2（per-player GAE） | `run_ppo_v2_ppgae` | 1,454.4秒（`elapsed_sec`：JITと途中評価を含む学習ループの壁時計。`train_sec_used` 欄なし） | 定期内部評価の相手（`vs_v2`）のみ |
+
+学習時のPFSPスナップショットプール（`pool_size=24`）は学習中モデル自身の過去スナップショットであり、上の先行モデルは含まない。自己由来の守備・選択立直・役鳴き相手（`self_*_frac`）も学習中モデルから派生する。
+
+- `step5_pool` の系統累積 31,505.3秒に、学習相手として使ったB+の1,800.3秒を加えると **33,305.6秒（9.25時間）**。
+- さらに評価専用の3モデル（3,862.5秒、PPO v2のみ測り方が異なる）を加えると 37,168.1秒（10.32時間）。計算機と時間の測り方が混在するため、計算量の目安であって厳密な同一単位ではない。
+- B++ v1.2の学習時に評価相手として読み込んだB+がどのファイルだったかは、当時のレポートが `/content/actor_params_Bplus.pkl` というパスしか記録していないため確定できない（ランチャー既定値は `phase2b_bplus_600s`、605.7秒）。
+
+2026-12-04以降、学習・ラダー・外部評価の結果JSONには `provenance`（コードのGit commitとdirtyフラグ、スクリプトとチェックポイントのSHA-256、Mahjax/JAXのバージョン、環境ID）を、学習レポートにはさらに親チェックポイントのSHA-256と `cumulative_lineage_train_sec` を自動記録する（`colab_mahjax_v1/provenance_meta.py`）。上の表は既存のレポートから手作業で集計したもので、既存JSON自体は再生成していない。変更前に起動した `step7_pool_dora_2h`（`step5_pool` からの継続）のレポートにはこの欄は入らない。
 
 ## 検出力の目安
 
@@ -92,8 +126,10 @@
 
 1. **テスト時探索の活用**: 推論レイテンシは現在 `p99 ≈ 4.0ms/手` であり、目標上限 `1.5s/手` に対し余裕がある。重要分岐（立直/ダマ・副露判断・高脅威時の押し引き）に限定したテスト時PIMC/CRN先読みの効果を検証する。
 2. **表現・報酬の改善と複数seed検証**: ドラ関連・攻撃効率（和了率 `17.8%` vs Mortal `23.3%`）のギャップを縮める学習改善、および複数独立seed・同一計算予算での厳密アブレーション。
-3. **未使用Holdoutでの最終判定**: 開発時のハイパーパラメータ探索・推論補正選択と分離した未使用牌山での統計的判定を維持する。
+3. **未使用Holdoutでの最終判定**: 開発時のハイパーパラメータ探索・推論補正選択と分離した未使用牌山での統計的判定を維持する。seed範囲の用途・状態と封印Holdoutの事前登録ルールは [Seed台帳](SEED_LEDGER.md) に記録する。12月4日のHoldout（`seed_start=2000000`）は4回実行したため退役済み。
 
 ## English summary
 
-The December 4 experiments add a 2-hour strengthened CRN continuation (`crnv2_2h`), a 3.64M-parameter 4-expert Soft-MoE prototype (`v6-MoE`), a 4,096-game pure-JAX Duplicate internal ladder (`eval_ladder_mahjax.py`), a controlled learning-rate/reset-pool comparison (`step4_treat` vs `step4_ctrl`: mean rank 2.3672, p=0.0), and self-generated diverse opponent-pool runs (`step5_pool`, `step6_pool_fcall25`). On the internal 4,096-game ladder, `step5_pool` beat `crnv2_2h` (mean rank 2.4540, 95% CI [2.4235, 2.4849], p=0.0036). On a separate 400-game external libriichi holdout (`seed_start=2000000`) against three frozen Mortal V4 opponents, `step5_pool` reached mean rank 2.7975 (`alpha=0`) and 2.7900 (`alpha=60`, -21.15 Tenhou pt/game, 17.77% win rate, 13.15% deal-in rate, 28.18% call rate), compared with 2.8250 / 2.8325 for `crnv2_2h`. Paired holdout differences (-0.0275 at `alpha=0`, CI [-0.1600, +0.1000]; -0.0425 at `alpha=60`, CI [-0.1700, +0.0850]) still include zero, and all policies remain weaker than the 2.50 equal-strength reference. The holdout was run four times after development selection, and the internal ladder gain of `step5_pool` is not confirmed against Mortal V4 on the development set (vs the v5 initial checkpoint: -0.025 at `alpha=0`, +0.055 at `alpha=60`). All v5-lineage runs are subject to [erratum E1](ERRATA.md). See [sanitized December 4 evidence](../colab_mahjax_v1/results/20261204/).
+The December 4 experiments add a 2-hour strengthened CRN continuation (`crnv2_2h`), a 3.64M-parameter 4-expert Soft-MoE prototype (`v6-MoE`), a 4,096-game pure-JAX Duplicate internal ladder (`eval_ladder_mahjax.py`), a controlled learning-rate/reset-pool comparison (`step4_treat` vs `step4_ctrl`: mean rank 2.3672, p<0.0001), and self-generated diverse opponent-pool runs (`step5_pool`, `step6_pool_fcall25`). On the internal 4,096-game ladder, `step5_pool` beat `crnv2_2h` (mean rank 2.4540, 95% CI [2.4235, 2.4849], p=0.0036). On a separate 400-game external libriichi holdout (`seed_start=2000000`) against three frozen Mortal V4 opponents, `step5_pool` reached mean rank 2.7975 (`alpha=0`) and 2.7900 (`alpha=60`, -21.15 Tenhou pt/game, 17.77% win rate, 13.15% deal-in rate, 28.18% call rate), compared with 2.8250 / 2.8325 for `crnv2_2h`. Paired holdout differences (-0.0275 at `alpha=0`, CI [-0.1600, +0.1000]; -0.0425 at `alpha=60`, CI [-0.1700, +0.0850]) still include zero, and all policies remain weaker than the 2.50 equal-strength reference. The holdout was run four times after development selection, and the internal ladder gain of `step5_pool` is not confirmed against Mortal V4 on the development set (vs the v5 initial checkpoint: -0.025 at `alpha=0`, +0.055 at `alpha=60`). All v5-lineage runs are subject to [erratum E1](ERRATA.md). See [sanitized December 4 evidence](../colab_mahjax_v1/results/20261204/).
+
+Training time per stage in the tables above excludes the parent checkpoints. Summing `train_sec_used` (JIT and evaluation excluded, RTX 3080 Ti) along the recorded resume chain gives 2,700.4 s for the v5 initial checkpoint, 26,103.9 s (7.25 h) for `crnv2_2h`, 28,803.9 s for `step4_treat` and 31,505.3 s (8.75 h) for `step5_pool` (v5 initial 2,700.4 + 3 h 10,800.6 + CRN 90 min 5,402.3 + CRN v2 2 h 7,200.6 + `step4_treat` 2,700.0 + `step5_pool` 2,701.4). The v5 lineage starts from random initialization. A separately trained B+ checkpoint (`phase2b_bplus_1800s`, 1,800.3 s on a Colab T4) was a frozen training opponent (call-style anchor, `anchor_frac=0.2`) in every stage up to `step4_*`; including it gives 33,305.6 s (9.25 h) for `step5_pool`. B++ v1.2 (1,806.5 s), Phase 2 Arm B (601.6 s) and PPO v2 (1,454.4 s wall clock including JIT and evaluation) were evaluation opponents only. The `v6-MoE` parent is recorded only as `/content/resume` and cannot be traced. From 2026-12-04 the trainer, the ladder and the external evaluator write a `provenance` block (Git commit and dirty flag, script and checkpoint SHA-256, Mahjax/JAX versions, environment id) and the trainer also writes parent-checkpoint hashes and `cumulative_lineage_train_sec`; earlier JSONs were not regenerated, and the already-running `step7_pool_dora_2h` will not contain it. Seed ranges, their status and the sealed-holdout pre-registration rules are in the [seed ledger](SEED_LEDGER.md); the December 4 holdout range is retired.

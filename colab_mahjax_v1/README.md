@@ -37,3 +37,5 @@ Adds `phase3_moe_modules.py` (4-expert Soft-MoE actor upgrade), `eval_ladder_mah
 ## Corrections (December 4)
 
 `risk_decode.py` is the only implementation of inference/opponent risk decoding; run `python check_risk_decode.py` (CPU, add `--env` for the Mahjax legality check). `paired_block_diff.py NEW.json OLD.json` reproduces the paired block-bootstrap differences quoted in the docs. Training runs with `--self-def-frac > 0` made before this fix are affected by [erratum E1](../docs/ERRATA.md). `crn_branch_module.py` is a variance-reduction heuristic, not an unbiased estimator (E3).
+
+`provenance_meta.py` adds a `provenance` block (Git commit / dirty flag, script and checkpoint SHA-256, Mahjax / JAX versions, environment id) to the reports of `phase2d_arm_bplusplus_v2.py`, `eval_ladder_mahjax.py` and `eval_vs_mortal_libriichi.py`; the trainer also records parent-checkpoint hashes and `cumulative_lineage_train_sec` along the resume chain (erratum E5). Its unit tests are in `test_step2_foundation.py`. Evaluation seed ranges are listed in the [seed ledger](../docs/SEED_LEDGER.md).

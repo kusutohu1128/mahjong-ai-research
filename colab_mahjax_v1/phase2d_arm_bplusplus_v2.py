@@ -95,6 +95,7 @@ from fast_mahjax import (  # noqa: E402
     sym18_tok_tile_id,
 )
 from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
+from provenance_meta import git_provenance, lineage_provenance, mahjax_provenance, sha256_file  # noqa: E402
 from phase2_ab_trainer import (  # noqa: E402
     F16,
     F32,
@@ -1215,6 +1216,11 @@ def main():
     args = parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Captured before training: the code / parent checkpoint actually used, even if files change mid-run.
+    provenance = {'git': git_provenance(_HERE), 'script_sha256': sha256_file(__file__),
+                  'risk_decode_sha256': sha256_file(_HERE / 'risk_decode.py'),
+                  'mahjax': mahjax_provenance('red_4p', ['half', 'single']),
+                  'lineage': lineage_provenance(args.resume_dir, 0.0)}
     print(f'{TAG} devices={jax.devices()} jax={jax.__version__} mahjax={getattr(mahjax, "__version__", "?")}', flush=True)
 
     n_tc, n_gd = OBS_DIMS[args.obs_version]
@@ -1496,6 +1502,8 @@ def main():
                     'late_ctx_frac_pool_mean': round(tot['late_ctx_frac_sum'] / max(it, 1), 4),
                     'late_reset_frac': round(tot['late_resets'] / max(tot['episodes'], 1), 4)}
     print(f'{TAG} late-game contexts: {late_summary}', flush=True)
+    lineage = provenance['lineage']
+    lineage['cumulative_lineage_train_sec'] = round(lineage['parent_cumulative_train_sec'] + train_sec, 1)
     report = {
         'arm': 'B++v2', 'arm_name': ARM_NAME, 'args': {k: v for k, v in vars(args).items() if k != 'anchor_fn'},
         'features': {
@@ -1525,8 +1533,10 @@ def main():
         'jax_device_kinds': [getattr(d, 'device_kind', str(d)) for d in jax.devices()],
         'actor_params': n_actor, 'critic_priv_aux_params': n_critic,
         'compile_sec_excluded': round(compile_sec, 1), 'train_sec_used': round(train_sec, 1),
+        'cumulative_lineage_train_sec': lineage['cumulative_lineage_train_sec'],
         'iterations': it, 'totals': tot, 'snapshot_pool': pool.summary(),
         'final': final, 'eval_checkpoints': evals_log, 'history': history,
+        'provenance': provenance,
     }
     (out_dir / 'phase2d_arm_bplusplus_v2_report.json').write_text(json.dumps(report, indent=2))
     print(f'{TAG} DONE -> {out_dir}/phase2d_arm_bplusplus_v2_report.json', flush=True)
