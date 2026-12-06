@@ -147,17 +147,29 @@ The current design uses per-player GAE, a global rank predictor (GRP), round-lev
 
 All arms used approximately 600 s of measured training time, excluding compilation and evaluation. B+ bundles several changes; their individual causal effects are not isolated. Hardware parity for B+ is not established in the published reports. We report negative and inconclusive results alongside gains.
 
-## Code and evidence
+## Code and evidence (Repository map)
+
+### Active track (December 2026 — JAX-native self-play)
 
 | Path | Purpose |
 | --- | --- |
-| [colab_mahjax_v1/](colab_mahjax_v1/) | JAX simulation features, PPO, Phase 1 diagnostic, Phase 2 A/B/C, B+, B++ trainers, river attention, CRN, external evaluation and selected launchers |
-| [colab_mahjax_v1/results/](colab_mahjax_v1/results/) | Saved numerical reports from completed experiments |
+| [colab_mahjax_v1/](colab_mahjax_v1/) | Active JAX/Mahjax codebase: `fast_mahjax.py`, `call_shanten.py`, `risk_decode.py`, `crn_branch_module.py`, `phase2d_arm_bplusplus_v2.py`, external Mortal evaluator (`eval_vs_mortal_libriichi.py`), internal ladder (`eval_ladder_mahjax.py`), Phase 0/Dev-1000 diagnostics (`diag_*.py`), RiichiLab online client (`riichilab_bot.py`), and CPU unit/regression checks (`check_*.py`, `test_*.py`) |
+| [colab_mahjax_v1/results/](colab_mahjax_v1/results/) | Sanitized machine-readable reports grouped by date (`20261203/`, `20261204/`, `20261206/`) |
 | [research_os/](research_os/) | Frozen experiment DAG, verdict rules, INVALID vs FAIL separation and mock tests |
-| [docs/MAHJAX_RESEARCH_20261202.md](docs/MAHJAX_RESEARCH_20261202.md) | Current findings, limitations and proposed TPU roadmap |
-| [docs/SEED_LEDGER.md](docs/SEED_LEDGER.md) | Evaluation seed ranges, their status (active / reserved / retired) and the sealed-holdout pre-registration rules |
-| [docs/RESULTS.md](docs/RESULTS.md) | Earlier CNN/Transformer, distillation and Mortal fine-tuning studies (Nov 17 cutoff) |
-| [docs/README_20261119.md](docs/README_20261119.md) | Previous research overview and source map |
+| [docs/MAHJAX_RESEARCH_20261206.md](docs/MAHJAX_RESEARCH_20261206.md) | **Latest research notes (Dec 5–6):** Dev-1000 decomposition, 2 h CRN control (`T2b`), RiichiLab deployment, Phase 0 Q-regret/saturation/all-last diagnostics, and `HakuZero-v7` redesign plan |
+| [docs/SEED_LEDGER.md](docs/SEED_LEDGER.md) | Evaluation seed ranges, status (active / reserved / retired), and sealed-holdout pre-registration rules |
+| [docs/ERRATA.md](docs/ERRATA.md) & [docs/PROVENANCE.md](docs/PROVENANCE.md) | Known caveats/errata (E1–E9), sanitization policy, and report provenance |
+| [data/experiment_index.csv](data/experiment_index.csv) | Machine-readable index of major comparisons from Oct through Dec 6 |
+| [AGENTS.md](AGENTS.md) | Experimental discipline (D-23–D-26), pre-training dual-review gate, and required CPU regression commands |
+
+### Historical / frozen tracks (October–November 2026)
+
+| Path | Purpose |
+| --- | --- |
+| [browser_game/](browser_game/) | Local human-vs-3×Mortal playable table with replay support ([docs/BROWSER_GAME.md](docs/BROWSER_GAME.md)) |
+| [jev_agent/](jev_agent/) | External-API LLM decision & 100-question rule-exam experiments ([docs/LLM_AGENTS.md](docs/LLM_AGENTS.md)) |
+| `transformer_v1/`, `scaling_v2/`, `distributed_v3/`, `training_v4/`, `training_v5/`, `experiments/` | Earlier PyTorch event-memory, distillation, and Mortal fine-tuning snapshots (frozen at Nov 17; see [docs/RESULTS.md](docs/RESULTS.md), [docs/SOURCE_INDEX.md](docs/SOURCE_INDEX.md), and [docs/README_20261119.md](docs/README_20261119.md)) |
+| `mahjong_ai.py`, `bootstrap.py`, `verify.py` | Initial Oct 26 local prototype and smoke verification |
 
 ## Getting started
 

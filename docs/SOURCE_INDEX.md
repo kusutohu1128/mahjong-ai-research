@@ -41,13 +41,25 @@ This map locates major evidence and clarifies **when** each state applied. Files
 | `jev_agent/COUNCIL_DESIGN_REVIEW.md` | Detailed risks: position bias, action legality, runtime and costs | [LLM overview](LLM_AGENTS.md) |
 | `browser_game/` | Local playable Mortal-opponent table with replay support | [Browser game](BROWSER_GAME.md), [source](../browser_game/) |
 
+## JAX-native self-play track (December 2026 — Active)
+
+| Public document / directory | Role | Scope / status |
+| --- | --- | --- |
+| [MAHJAX_RESEARCH_20261206.md](MAHJAX_RESEARCH_20261206.md) | **Latest research notes (Dec 5–6):** Dev-1000 R1–R4 decomposition, guard v2, 2 h CRN control (`T2b`), RiichiLab deployment (`HakuZero`), Phase 0 diagnostics (D0-a–D0-f), and `HakuZero-v7` redesign plan | **Current** |
+| [MAHJAX_RESEARCH_20261204.md](MAHJAX_RESEARCH_20261204.md) | 400-game holdout, 4,096-game internal ladder, D-26 call-shanten diagnosis, D1 guard, pre-registered `T1'`, and initial Dev-1000 runs | Historical (Dec 4) |
+| [MAHJAX_RESEARCH_20261203.md](MAHJAX_RESEARCH_20261203.md) | B++ v1–v5 self-play, external libriichi/Mortal evaluations, and TPU v5e-1 vs T4 benchmark | Historical (Dec 3) |
+| [MAHJAX_RESEARCH_20261202.md](MAHJAX_RESEARCH_20261202.md) | Initial Mahjax simulation throughput, per-player GAE PPO, Phase 2 A/B/C/B+ pilot | Historical (Dec 2) |
+| [PREREG_T1_PRIME_20261204.md](PREREG_T1_PRIME_20261204.md) | Pre-registration for `T1'` (training-time call guard on Dev-1000) | Completed (inconclusive) |
+| [SEED_LEDGER.md](SEED_LEDGER.md) | Registry of all Mahjax / libriichi evaluation seed ranges and sealed-holdout rules | **Current** |
+| [ERRATA.md](ERRATA.md) & [PROVENANCE.md](PROVENANCE.md) | Known errata (E1–E9), sanitization policy, and report provenance | **Current** |
+| [`colab_mahjax_v1/`](../colab_mahjax_v1/) & [`results/`](../colab_mahjax_v1/results/) | Active JAX source code, CPU regression checks, diagnostic scripts, RiichiLab client, and sanitized JSON reports (`20261203/`, `20261204/`, `20261206/`) | **Current** |
+| [`AGENTS.md`](../AGENTS.md) | Engineering/experimental discipline (D-23–D-26), dual-review gate, and required CPU tests | **Current** |
+
 ## Practical reading order for engineering review
 
-1. `ARCHITECTURE.md` to separate model lineages.
-2. `RESULTS.md` to understand what was actually measured.
-3. `FAILURE_ANALYSIS.md` to see why further compute is not automatically the answer.
-4. `ROADMAP.md` to identify the latest decision, not an obsolete runbook.
-5. `REPRODUCIBILITY.md` and `OPERATIONS.md` to understand repeatability, failed attempts and safety boundaries.
-6. `AUTONOMOUS_ENGINEERING_CHALLENGE.md` for the next useful independently reviewable engineering task.
+1. [README.md](../README.md) and [MAHJAX_RESEARCH_20261206.md](MAHJAX_RESEARCH_20261206.md) for the current JAX-native self-play state and next redesign (`HakuZero-v7`).
+2. [SEED_LEDGER.md](SEED_LEDGER.md) and [ERRATA.md](ERRATA.md) for evaluation integrity, seed status, and known caveats.
+3. [PROVENANCE.md](PROVENANCE.md) and [`AGENTS.md`](../AGENTS.md) for reproducibility boundaries and CPU verification commands.
+4. For the earlier October–November PyTorch / Mortal fine-tuning track: [ARCHITECTURE.md](ARCHITECTURE.md), [RESULTS.md](RESULTS.md), [FAILURE_ANALYSIS.md](FAILURE_ANALYSIS.md), and [ROADMAP.md](ROADMAP.md).
 
-The public materials retain the source's dates and study identifiers while omitting many raw run-specific logs. An internal study label such as FS9 or S24 is a **phase identifier**, not a benchmark grade.
+The public materials retain the source's dates and study identifiers while omitting many raw run-specific logs. An internal study label such as FS9, S24, T1', or T2b is a **phase identifier**, not a benchmark grade.
