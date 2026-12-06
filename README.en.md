@@ -2,7 +2,17 @@
 
 > **日本語 (Primary):** [README.md](README.md) · **Latest Notes (JA/EN):** [2026-12-06](docs/MAHJAX_RESEARCH_20261206.md) · **Seed Ledger:** [SEED_LEDGER.md](docs/SEED_LEDGER.md) · **Errata:** [ERRATA.md](docs/ERRATA.md)
 
-An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play reinforcement learning from random initialization, variance reduction, and reproducible evaluation.
+## About This Repository
+
+An independent research repository investigating how strong a four-player Japanese riichi mahjong agent can become **purely through self-play reinforcement learning from random initialization**, without human replay datasets or imitation of existing strong engines.
+
+It contains the JAX/Mahjax training codebase, an external evaluation harness against frozen Mortal V4 opponents, log-based diagnostic tools, an online playing client (`HakuZero`), and a transparent record of completed experiments—including negative and inconclusive outcomes.
+
+## Research Motivation & Significance
+
+1. **A demanding testbed for RL:** Riichi mahjong combines four-player competition, hidden information, high stochastic variance, and long-horizon credit assignment across multiple rounds within a half-game (hanchan).
+2. **Compute-efficient self-play:** Rather than relying on massive clusters or supervised human data, this project focuses on methods that iterate on a single GPU (e.g., round-level rank prediction via GRP, asymmetric privileged critics, 18-way symmetry, and variance reduction).
+3. **Disciplined evaluation ("not fooling ourselves"):** High variance makes small-sample improvements easy to hallucinate. We enforce paired same-wall / four-seat-rotation comparisons, a tracked [Seed Ledger](docs/SEED_LEDGER.md) with sealed holdouts, pre-registration, and explicit [Errata](docs/ERRATA.md).
 
 ---
 
