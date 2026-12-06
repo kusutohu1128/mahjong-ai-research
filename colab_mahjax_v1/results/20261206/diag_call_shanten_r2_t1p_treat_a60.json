@@ -1,0 +1,227 @@
+{
+  "definitions": {
+    "cur": "Shanten.number(hand) if the caller has no meld yet, else normal-form shanten",
+    "after": "chi/pon: min over kuikae-legal discards of normal-form shanten; daiminkan: normal(hand - 3T) pre-rinshan",
+    "advance": "after < cur",
+    "to_tenpai": "after <= 0",
+    "flat": "after == cur",
+    "worse": "after > cur",
+    "flat_split_priority": [
+      "tenpai_keep (cur <= 0)",
+      "chiitoi_tie (meld-free, normal(hand) > cur, after < normal(hand))",
+      "yakuhai_pair_pon",
+      "other"
+    ]
+  },
+  "files": 4000,
+  "kyoku": 42264,
+  "skipped_inconsistent_hand": 0,
+  "bot_name": "mahjax",
+  "by_caller": {
+    "mahjax": {
+      "all": {
+        "calls": 13210,
+        "advance": 13018,
+        "to_tenpai": 4415,
+        "flat": 192,
+        "flat_tenpai_keep": 192,
+        "flat_chiitoi_tie": 0,
+        "flat_yakuhai_pair_pon": 0,
+        "flat_other": 0,
+        "worse": 0,
+        "actual_discard_suboptimal": 999,
+        "actual_discard_known": 13119,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.9855,
+          "to_tenpai": 0.3342,
+          "flat": 0.0145,
+          "flat_tenpai_keep": 0.0145,
+          "flat_chiitoi_tie": 0.0,
+          "flat_yakuhai_pair_pon": 0.0,
+          "flat_other": 0.0,
+          "worse": 0.0,
+          "actual_discard_suboptimal": 0.0761
+        }
+      },
+      "chi": {
+        "calls": 4732,
+        "advance": 4715,
+        "to_tenpai": 2090,
+        "flat": 17,
+        "flat_tenpai_keep": 17,
+        "flat_chiitoi_tie": 0,
+        "flat_yakuhai_pair_pon": 0,
+        "flat_other": 0,
+        "worse": 0,
+        "actual_discard_suboptimal": 663,
+        "actual_discard_known": 4732,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.9964,
+          "to_tenpai": 0.4417,
+          "flat": 0.0036,
+          "flat_tenpai_keep": 0.0036,
+          "flat_chiitoi_tie": 0.0,
+          "flat_yakuhai_pair_pon": 0.0,
+          "flat_other": 0.0,
+          "worse": 0.0,
+          "actual_discard_suboptimal": 0.1401
+        }
+      },
+      "pon": {
+        "calls": 8387,
+        "advance": 8303,
+        "to_tenpai": 2234,
+        "flat": 84,
+        "flat_tenpai_keep": 84,
+        "flat_chiitoi_tie": 0,
+        "flat_yakuhai_pair_pon": 0,
+        "flat_other": 0,
+        "worse": 0,
+        "actual_discard_suboptimal": 336,
+        "actual_discard_known": 8387,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.99,
+          "to_tenpai": 0.2664,
+          "flat": 0.01,
+          "flat_tenpai_keep": 0.01,
+          "flat_chiitoi_tie": 0.0,
+          "flat_yakuhai_pair_pon": 0.0,
+          "flat_other": 0.0,
+          "worse": 0.0,
+          "actual_discard_suboptimal": 0.0401
+        }
+      },
+      "daiminkan": {
+        "calls": 91,
+        "advance": 0,
+        "to_tenpai": 91,
+        "flat": 91,
+        "flat_tenpai_keep": 91,
+        "flat_chiitoi_tie": 0,
+        "flat_yakuhai_pair_pon": 0,
+        "flat_other": 0,
+        "worse": 0,
+        "actual_discard_suboptimal": 0,
+        "actual_discard_known": 0,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.0,
+          "to_tenpai": 1.0,
+          "flat": 1.0,
+          "flat_tenpai_keep": 1.0,
+          "flat_chiitoi_tie": 0.0,
+          "flat_yakuhai_pair_pon": 0.0,
+          "flat_other": 0.0,
+          "worse": 0.0,
+          "actual_discard_suboptimal": 0.0
+        }
+      }
+    },
+    "mortal": {
+      "all": {
+        "calls": 54515,
+        "advance": 46379,
+        "to_tenpai": 18435,
+        "flat": 7504,
+        "flat_tenpai_keep": 602,
+        "flat_chiitoi_tie": 4279,
+        "flat_yakuhai_pair_pon": 1593,
+        "flat_other": 1030,
+        "worse": 632,
+        "actual_discard_suboptimal": 1725,
+        "actual_discard_known": 54430,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.8508,
+          "to_tenpai": 0.3382,
+          "flat": 0.1377,
+          "flat_tenpai_keep": 0.011,
+          "flat_chiitoi_tie": 0.0785,
+          "flat_yakuhai_pair_pon": 0.0292,
+          "flat_other": 0.0189,
+          "worse": 0.0116,
+          "actual_discard_suboptimal": 0.0317
+        }
+      },
+      "chi": {
+        "calls": 20445,
+        "advance": 19320,
+        "to_tenpai": 9953,
+        "flat": 1119,
+        "flat_tenpai_keep": 216,
+        "flat_chiitoi_tie": 318,
+        "flat_yakuhai_pair_pon": 0,
+        "flat_other": 585,
+        "worse": 6,
+        "actual_discard_suboptimal": 732,
+        "actual_discard_known": 20445,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.945,
+          "to_tenpai": 0.4868,
+          "flat": 0.0547,
+          "flat_tenpai_keep": 0.0106,
+          "flat_chiitoi_tie": 0.0156,
+          "flat_yakuhai_pair_pon": 0.0,
+          "flat_other": 0.0286,
+          "worse": 0.0003,
+          "actual_discard_suboptimal": 0.0358
+        }
+      },
+      "pon": {
+        "calls": 33985,
+        "advance": 27059,
+        "to_tenpai": 8420,
+        "flat": 6300,
+        "flat_tenpai_keep": 324,
+        "flat_chiitoi_tie": 3961,
+        "flat_yakuhai_pair_pon": 1593,
+        "flat_other": 422,
+        "worse": 626,
+        "actual_discard_suboptimal": 993,
+        "actual_discard_known": 33985,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.7962,
+          "to_tenpai": 0.2478,
+          "flat": 0.1854,
+          "flat_tenpai_keep": 0.0095,
+          "flat_chiitoi_tie": 0.1166,
+          "flat_yakuhai_pair_pon": 0.0469,
+          "flat_other": 0.0124,
+          "worse": 0.0184,
+          "actual_discard_suboptimal": 0.0292
+        }
+      },
+      "daiminkan": {
+        "calls": 85,
+        "advance": 0,
+        "to_tenpai": 62,
+        "flat": 85,
+        "flat_tenpai_keep": 62,
+        "flat_chiitoi_tie": 0,
+        "flat_yakuhai_pair_pon": 0,
+        "flat_other": 23,
+        "worse": 0,
+        "actual_discard_suboptimal": 0,
+        "actual_discard_known": 0,
+        "no_legal_discard": 0,
+        "rates": {
+          "advance": 0.0,
+          "to_tenpai": 0.7294,
+          "flat": 1.0,
+          "flat_tenpai_keep": 0.7294,
+          "flat_chiitoi_tie": 0.0,
+          "flat_yakuhai_pair_pon": 0.0,
+          "flat_other": 0.2706,
+          "worse": 0.0,
+          "actual_discard_suboptimal": 0.0
+        }
+      }
+    }
+  },
+  "log_dir": "logs_dev1000_t1p_treat_a60"
+}

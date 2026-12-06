@@ -1,0 +1,1831 @@
+{
+  "definitions": {
+    "grouping_key": "East-1 0-honba start_kyoku: (tuple(sorted(tehais[s]) for s in 0..3), dora_marker)",
+    "paired_block": "a key held by exactly 4 logs whose mahjax seats are exactly {0, 1, 2, 3}",
+    "net_pts": "hora / ryukyoku deltas - 1000 per accepted riichi (riichi stick)",
+    "open": "at least one chi / pon / daiminkan (ankan alone stays closed)",
+    "win_state": "riichi if riichi declared, else open, else dama",
+    "dealin_state": "riichi (declared, incl. the declaration tile) > open > closed tenpai / nontenpai (cur_sh of the post-discard hand)",
+    "reached": "riichi = reach declared; open = any chi / pon / daiminkan; neither = the rest (mutually exclusive)",
+    "pt_contribution": "sum of net_pts of the state / all kyoku of that player type",
+    "turn": "number of the player's own discards so far (incl. the current one); 0 = haipai",
+    "first_tenpai_turn": "first turn whose post-discard hand has cur_sh == 0; closed = hand closed at that turn; kyoku that end earlier are censored (not reached)",
+    "e1_category": "open_* = opened in East-1; riichi_* = declared riichi; closed_no_riichi = neither (win or not)",
+    "majority": "seat whose condition holds in >= 2 of the 3 mortal runs; net_diff = mahjax - mean(matching mortal)",
+    "instance": "one entry per mortal run satisfying the condition; net_diff = mahjax - that mortal run",
+    "cell_decision": "riichi: features at the declaration discard; dama: closed tenpai reached without riichi, features at the first closed tenpai",
+    "wait": "live tiles of the waits = sum max(0, 4 - visible - own hand) (visible: rivers, melds, dora markers); good >= 6, mid == 5, bad <= 4",
+    "turn_band": "early <= 8, mid 9..12, late >= 13",
+    "threat": "another player has declared riichi or holds >= 2 chi / pon / daiminkan",
+    "nonriichi_yaku": "simplified: tanyao (all concealed + ankan tiles 2..8), yakuhai triplet, chiitoitsu shape, honitsu / chinitsu, pinfu (no ankan, 4 runs + non-yakuhai pair + two-sided wait on some wait); menzen tsumo, iipeikou, sanshoku, ittsu, dora are not counted",
+    "guard_pass": "advance_or_tenpai: after < cur, or cur <= 0 and after <= 0 (diag_call_shanten_logs cur / after)",
+    "blocked_types": "chiitoi_tie / yakuhai_pair_pon / flat_other = diag_call_shanten_logs flat classes; worse = after > cur",
+    "call_dora": "dora (current indicators) + red fives in the caller's concealed post-call hand and all its melds",
+    "call_outcome": "caller's kyoku outcome (one row per call)"
+  },
+  "bot_name": "mahjax",
+  "unconditional_per_kyoku": {
+    "mahjax": {
+      "kyoku": 42264,
+      "net_pts_per_kyoku": -289.2,
+      "win_total_rate": 0.1799,
+      "win_riichi_rate": 0.117,
+      "win_dama_rate": 0.0027,
+      "win_open_rate": 0.0602,
+      "dealin_total_rate": 0.1303,
+      "dealin_while_riichi_rate": 0.0475,
+      "dealin_while_open_rate": 0.0316,
+      "dealin_while_closed_tenpai_rate": 0.0028,
+      "dealin_while_closed_nontenpai_rate": 0.0484,
+      "reached_riichi_rate": 0.2795,
+      "reached_open_rate": 0.2198,
+      "neither_rate": 0.5008,
+      "pt_contribution_per_kyoku": {
+        "riichi": 478.0,
+        "open": -48.3,
+        "neither": -718.9
+      },
+      "by_reached_state": {
+        "riichi": {
+          "n": 11811,
+          "win_rate": 0.4185,
+          "dealin_rate": 0.17,
+          "net_pts": 1710.6
+        },
+        "open": {
+          "n": 9288,
+          "win_rate": 0.2739,
+          "dealin_rate": 0.1439,
+          "net_pts": -219.7
+        },
+        "neither": {
+          "n": 21165,
+          "win_rate": 0.0055,
+          "dealin_rate": 0.1022,
+          "net_pts": -1435.6
+        }
+      },
+      "counts": {
+        "win": 7603,
+        "win_riichi": 4943,
+        "win_dama": 116,
+        "win_open": 2544,
+        "dealin": 5508,
+        "dealin_riichi": 2008,
+        "dealin_open": 1337,
+        "dealin_closed_tenpai": 117,
+        "dealin_closed_nontenpai": 2046
+      }
+    },
+    "mortal": {
+      "kyoku": 126792,
+      "net_pts_per_kyoku": 94.7,
+      "win_total_rate": 0.2255,
+      "win_riichi_rate": 0.0961,
+      "win_dama_rate": 0.0286,
+      "win_open_rate": 0.1008,
+      "dealin_total_rate": 0.124,
+      "dealin_while_riichi_rate": 0.0306,
+      "dealin_while_open_rate": 0.0403,
+      "dealin_while_closed_tenpai_rate": 0.0095,
+      "dealin_while_closed_nontenpai_rate": 0.0436,
+      "reached_riichi_rate": 0.1992,
+      "reached_open_rate": 0.292,
+      "neither_rate": 0.5088,
+      "pt_contribution_per_kyoku": {
+        "riichi": 481.5,
+        "open": 152.1,
+        "neither": -538.9
+      },
+      "by_reached_state": {
+        "riichi": {
+          "n": 25262,
+          "win_rate": 0.4822,
+          "dealin_rate": 0.1536,
+          "net_pts": 2416.5
+        },
+        "open": {
+          "n": 37022,
+          "win_rate": 0.3452,
+          "dealin_rate": 0.138,
+          "net_pts": 520.8
+        },
+        "neither": {
+          "n": 64508,
+          "win_rate": 0.0563,
+          "dealin_rate": 0.1043,
+          "net_pts": -1059.2
+        }
+      },
+      "counts": {
+        "win": 28594,
+        "win_riichi": 12182,
+        "win_dama": 3631,
+        "win_open": 12781,
+        "dealin": 15719,
+        "dealin_riichi": 3881,
+        "dealin_open": 5108,
+        "dealin_closed_tenpai": 1199,
+        "dealin_closed_nontenpai": 5531
+      }
+    }
+  },
+  "east1_paired_counterfactual": {
+    "paired_blocks": 1000,
+    "seat_pairs": 4000,
+    "overall": {
+      "mahjax_category": {
+        "open_win": 259,
+        "open_nonwin": 628,
+        "riichi_win": 484,
+        "riichi_nonwin": 610,
+        "closed_no_riichi": 2019
+      },
+      "mortal_category": {
+        "open_win": 1182,
+        "open_nonwin": 2263,
+        "riichi_win": 1349,
+        "riichi_nonwin": 1449,
+        "closed_no_riichi": 5757
+      },
+      "net_diff_mean": -399.2
+    },
+    "given_mortal_open_win": {
+      "instance": {
+        "n": 1182,
+        "mahjax": {
+          "open_win": 321,
+          "open_nonwin": 329,
+          "riichi_win": 101,
+          "riichi_nonwin": 112,
+          "closed_no_riichi": 319
+        },
+        "mahjax_rate": {
+          "open_win": 0.2716,
+          "open_nonwin": 0.2783,
+          "riichi_win": 0.0854,
+          "riichi_nonwin": 0.0948,
+          "closed_no_riichi": 0.2699
+        },
+        "net_diff_mean": -4747.0
+      },
+      "majority": {
+        "n": 288,
+        "mahjax": {
+          "open_win": 103,
+          "open_nonwin": 72,
+          "riichi_win": 25,
+          "riichi_nonwin": 25,
+          "closed_no_riichi": 63
+        },
+        "mahjax_rate": {
+          "open_win": 0.3576,
+          "open_nonwin": 0.25,
+          "riichi_win": 0.0868,
+          "riichi_nonwin": 0.0868,
+          "closed_no_riichi": 0.2188
+        },
+        "net_diff_mean": -4349.3
+      }
+    },
+    "given_mortal_dama_win": {
+      "instance": {
+        "n": 212,
+        "mahjax": {
+          "open_win": 6,
+          "open_nonwin": 22,
+          "riichi_win": 61,
+          "riichi_nonwin": 49,
+          "closed_no_riichi": 74
+        },
+        "mahjax_rate": {
+          "open_win": 0.0283,
+          "open_nonwin": 0.1038,
+          "riichi_win": 0.2877,
+          "riichi_nonwin": 0.2311,
+          "closed_no_riichi": 0.3491
+        },
+        "net_diff_mean": -5526.4
+      },
+      "majority": {
+        "n": 34,
+        "mahjax": {
+          "open_win": 1,
+          "open_nonwin": 1,
+          "riichi_win": 16,
+          "riichi_nonwin": 7,
+          "closed_no_riichi": 9
+        },
+        "mahjax_rate": {
+          "open_win": 0.0294,
+          "open_nonwin": 0.0294,
+          "riichi_win": 0.4706,
+          "riichi_nonwin": 0.2059,
+          "closed_no_riichi": 0.2647
+        },
+        "net_diff_mean": -3284.3
+      }
+    },
+    "given_mahjax_riichi_dealin": {
+      "n_seats": 209,
+      "mortal_runs": {
+        "riichi": 279,
+        "dama_or_fold_closed": 253,
+        "open": 95
+      },
+      "mortal_rate": {
+        "riichi": 0.445,
+        "dama_or_fold_closed": 0.4035,
+        "open": 0.1515
+      },
+      "mortal_majority": {
+        "riichi": 87,
+        "dama_or_fold_closed": 83,
+        "open": 25,
+        "no_majority": 14
+      },
+      "mortal_win_rate": 0.2281,
+      "mortal_dealin_rate": 0.2488,
+      "net_diff_mean": -6057.6
+    },
+    "first_tenpai": {
+      "mahjax": {
+        "closed": {
+          "n": 4000,
+          "reached": 1136,
+          "rate": 0.284,
+          "mean_turn": 8.77,
+          "by_turn_6_rate": 0.072,
+          "by_turn_9_rate": 0.1752,
+          "by_turn_12_rate": 0.2465
+        },
+        "any": {
+          "n": 4000,
+          "reached": 1741,
+          "rate": 0.4353,
+          "mean_turn": 9.11,
+          "by_turn_6_rate": 0.1032,
+          "by_turn_9_rate": 0.253,
+          "by_turn_12_rate": 0.3635
+        }
+      },
+      "mortal": {
+        "closed": {
+          "n": 12000,
+          "reached": 3444,
+          "rate": 0.287,
+          "mean_turn": 9.04,
+          "by_turn_6_rate": 0.0638,
+          "by_turn_9_rate": 0.165,
+          "by_turn_12_rate": 0.2432
+        },
+        "any": {
+          "n": 12000,
+          "reached": 5952,
+          "rate": 0.496,
+          "mean_turn": 9.33,
+          "by_turn_6_rate": 0.1027,
+          "by_turn_9_rate": 0.2727,
+          "by_turn_12_rate": 0.4062
+        }
+      },
+      "paired_turn_diff": {
+        "closed": {
+          "n": 890,
+          "mean_diff": -0.22
+        },
+        "any": {
+          "n": 1587,
+          "mean_diff": -0.09
+        }
+      }
+    }
+  },
+  "riichi_dama_cell_ev": {
+    "mahjax": {
+      "riichi": {
+        "all": {
+          "n": 11811,
+          "win_rate": 0.4185,
+          "dealin_rate": 0.17,
+          "net_pts": 1710.6
+        },
+        "marginals": {
+          "wait": {
+            "good_wait": {
+              "n": 3843,
+              "win_rate": 0.5358,
+              "dealin_rate": 0.1351,
+              "net_pts": 2963.5
+            },
+            "mid_wait": {
+              "n": 660,
+              "win_rate": 0.4212,
+              "dealin_rate": 0.1682,
+              "net_pts": 2087.1
+            },
+            "bad_wait": {
+              "n": 7308,
+              "win_rate": 0.3566,
+              "dealin_rate": 0.1886,
+              "net_pts": 1017.7
+            }
+          },
+          "turn": {
+            "early": {
+              "n": 5632,
+              "win_rate": 0.5146,
+              "dealin_rate": 0.138,
+              "net_pts": 2494.6
+            },
+            "mid": {
+              "n": 4433,
+              "win_rate": 0.3684,
+              "dealin_rate": 0.1987,
+              "net_pts": 1175.0
+            },
+            "late": {
+              "n": 1746,
+              "win_rate": 0.236,
+              "dealin_rate": 0.2005,
+              "net_pts": 541.4
+            }
+          },
+          "threat": {
+            "opp_threat": {
+              "n": 4321,
+              "win_rate": 0.333,
+              "dealin_rate": 0.2365,
+              "net_pts": 627.5
+            },
+            "no_threat": {
+              "n": 7490,
+              "win_rate": 0.4678,
+              "dealin_rate": 0.1316,
+              "net_pts": 2335.4
+            }
+          },
+          "yaku": {
+            "has_nonriichi_yaku": {
+              "n": 5494,
+              "win_rate": 0.4246,
+              "dealin_rate": 0.1667,
+              "net_pts": 2431.4
+            },
+            "riichi_only": {
+              "n": 6317,
+              "win_rate": 0.4132,
+              "dealin_rate": 0.1729,
+              "net_pts": 1083.6
+            }
+          }
+        },
+        "cells": {
+          "bad_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 785,
+            "win_rate": 0.4369,
+            "dealin_rate": 0.121,
+            "net_pts": 3186.0
+          },
+          "bad_wait|early|no_threat|riichi_only": {
+            "n": 1879,
+            "win_rate": 0.4912,
+            "dealin_rate": 0.1442,
+            "net_pts": 1733.0
+          },
+          "bad_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 244,
+            "win_rate": 0.2992,
+            "dealin_rate": 0.2459,
+            "net_pts": 542.6
+          },
+          "bad_wait|early|opp_threat|riichi_only": {
+            "n": 535,
+            "win_rate": 0.4,
+            "dealin_rate": 0.2243,
+            "net_pts": 363.0
+          },
+          "bad_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 206,
+            "win_rate": 0.1699,
+            "dealin_rate": 0.1942,
+            "net_pts": 673.8
+          },
+          "bad_wait|late|no_threat|riichi_only": {
+            "n": 214,
+            "win_rate": 0.2383,
+            "dealin_rate": 0.1636,
+            "net_pts": 315.9
+          },
+          "bad_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 349,
+            "win_rate": 0.1948,
+            "dealin_rate": 0.255,
+            "net_pts": 2.6
+          },
+          "bad_wait|late|opp_threat|riichi_only": {
+            "n": 411,
+            "win_rate": 0.2092,
+            "dealin_rate": 0.1946,
+            "net_pts": -6.3
+          },
+          "bad_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 531,
+            "win_rate": 0.29,
+            "dealin_rate": 0.1714,
+            "net_pts": 1511.9
+          },
+          "bad_wait|mid|no_threat|riichi_only": {
+            "n": 957,
+            "win_rate": 0.3396,
+            "dealin_rate": 0.1651,
+            "net_pts": 705.3
+          },
+          "bad_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 458,
+            "win_rate": 0.2991,
+            "dealin_rate": 0.2773,
+            "net_pts": 588.6
+          },
+          "bad_wait|mid|opp_threat|riichi_only": {
+            "n": 739,
+            "win_rate": 0.2666,
+            "dealin_rate": 0.2869,
+            "net_pts": -810.4
+          },
+          "good_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 1005,
+            "win_rate": 0.6687,
+            "dealin_rate": 0.0836,
+            "net_pts": 4633.8
+          },
+          "good_wait|early|no_threat|riichi_only": {
+            "n": 586,
+            "win_rate": 0.6177,
+            "dealin_rate": 0.0973,
+            "net_pts": 2958.5
+          },
+          "good_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 269,
+            "win_rate": 0.5204,
+            "dealin_rate": 0.1784,
+            "net_pts": 3026.0
+          },
+          "good_wait|early|opp_threat|riichi_only": {
+            "n": 151,
+            "win_rate": 0.4702,
+            "dealin_rate": 0.1457,
+            "net_pts": 1282.8
+          },
+          "good_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 102,
+            "win_rate": 0.3725,
+            "dealin_rate": 0.1275,
+            "net_pts": 2277.5
+          },
+          "good_wait|late|no_threat|riichi_only": {
+            "n": 56,
+            "win_rate": 0.2857,
+            "dealin_rate": 0.1071,
+            "net_pts": 1519.6
+          },
+          "good_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 147,
+            "win_rate": 0.3197,
+            "dealin_rate": 0.1837,
+            "net_pts": 1315.6
+          },
+          "good_wait|late|opp_threat|riichi_only": {
+            "n": 90,
+            "win_rate": 0.2778,
+            "dealin_rate": 0.3,
+            "net_pts": 240.0
+          },
+          "good_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 547,
+            "win_rate": 0.5082,
+            "dealin_rate": 0.1115,
+            "net_pts": 3423.2
+          },
+          "good_wait|mid|no_threat|riichi_only": {
+            "n": 272,
+            "win_rate": 0.5257,
+            "dealin_rate": 0.125,
+            "net_pts": 2120.2
+          },
+          "good_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 419,
+            "win_rate": 0.4081,
+            "dealin_rate": 0.2578,
+            "net_pts": 1762.8
+          },
+          "good_wait|mid|opp_threat|riichi_only": {
+            "n": 199,
+            "win_rate": 0.4824,
+            "dealin_rate": 0.1608,
+            "net_pts": 1357.3
+          },
+          "mid_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 83,
+            "win_rate": 0.5904,
+            "dealin_rate": 0.0964,
+            "net_pts": 3832.5
+          },
+          "mid_wait|early|no_threat|riichi_only": {
+            "n": 40,
+            "win_rate": 0.625,
+            "dealin_rate": 0.1,
+            "net_pts": 2597.5
+          },
+          "mid_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 40,
+            "win_rate": 0.5,
+            "dealin_rate": 0.15,
+            "net_pts": 2917.5
+          },
+          "mid_wait|early|opp_threat|riichi_only": {
+            "n": 15,
+            "win_rate": 0.4,
+            "dealin_rate": 0.1333,
+            "net_pts": 1886.7
+          },
+          "mid_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 38,
+            "win_rate": 0.3421,
+            "dealin_rate": 0.1053,
+            "net_pts": 2378.9
+          },
+          "mid_wait|late|no_threat|riichi_only": {
+            "n": 19,
+            "win_rate": 0.3158,
+            "dealin_rate": 0.0526,
+            "net_pts": 2294.7
+          },
+          "mid_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 75,
+            "win_rate": 0.24,
+            "dealin_rate": 0.24,
+            "net_pts": 812.0
+          },
+          "mid_wait|late|opp_threat|riichi_only": {
+            "n": 39,
+            "win_rate": 0.2308,
+            "dealin_rate": 0.2564,
+            "net_pts": 341.0
+          },
+          "mid_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 108,
+            "win_rate": 0.3889,
+            "dealin_rate": 0.1481,
+            "net_pts": 2000.0
+          },
+          "mid_wait|mid|no_threat|riichi_only": {
+            "n": 62,
+            "win_rate": 0.4677,
+            "dealin_rate": 0.129,
+            "net_pts": 1954.8
+          },
+          "mid_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 88,
+            "win_rate": 0.3977,
+            "dealin_rate": 0.2386,
+            "net_pts": 2302.3
+          },
+          "mid_wait|mid|opp_threat|riichi_only": {
+            "n": 53,
+            "win_rate": 0.4906,
+            "dealin_rate": 0.2453,
+            "net_pts": 1179.2
+          }
+        }
+      },
+      "dama": {
+        "all": {
+          "n": 599,
+          "win_rate": 0.1937,
+          "dealin_rate": 0.1953,
+          "net_pts": -192.8
+        },
+        "marginals": {
+          "wait": {
+            "good_wait": {
+              "n": 55,
+              "win_rate": 0.2727,
+              "dealin_rate": 0.1455,
+              "net_pts": 872.7
+            },
+            "mid_wait": {
+              "n": 29,
+              "win_rate": 0.3103,
+              "dealin_rate": 0.2069,
+              "net_pts": 79.3
+            },
+            "bad_wait": {
+              "n": 515,
+              "win_rate": 0.1786,
+              "dealin_rate": 0.2,
+              "net_pts": -321.9
+            }
+          },
+          "turn": {
+            "early": {
+              "n": 50,
+              "win_rate": 0.38,
+              "dealin_rate": 0.22,
+              "net_pts": 244.0
+            },
+            "mid": {
+              "n": 166,
+              "win_rate": 0.2952,
+              "dealin_rate": 0.2108,
+              "net_pts": -195.8
+            },
+            "late": {
+              "n": 383,
+              "win_rate": 0.1253,
+              "dealin_rate": 0.1854,
+              "net_pts": -248.6
+            }
+          },
+          "threat": {
+            "opp_threat": {
+              "n": 497,
+              "win_rate": 0.1891,
+              "dealin_rate": 0.2032,
+              "net_pts": -356.1
+            },
+            "no_threat": {
+              "n": 102,
+              "win_rate": 0.2157,
+              "dealin_rate": 0.1569,
+              "net_pts": 602.9
+            }
+          },
+          "yaku": {
+            "has_nonriichi_yaku": {
+              "n": 384,
+              "win_rate": 0.224,
+              "dealin_rate": 0.2031,
+              "net_pts": 156.8
+            },
+            "riichi_only": {
+              "n": 215,
+              "win_rate": 0.1395,
+              "dealin_rate": 0.1814,
+              "net_pts": -817.2
+            }
+          }
+        },
+        "cells": {
+          "bad_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 5,
+            "win_rate": 0.6,
+            "dealin_rate": 0.2,
+            "net_pts": 1660.0
+          },
+          "bad_wait|early|no_threat|riichi_only": {
+            "n": 8,
+            "win_rate": 0.5,
+            "dealin_rate": 0.25,
+            "net_pts": -687.5
+          },
+          "bad_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 11,
+            "win_rate": 0.3636,
+            "dealin_rate": 0.3636,
+            "net_pts": 436.4
+          },
+          "bad_wait|early|opp_threat|riichi_only": {
+            "n": 8,
+            "win_rate": 0.25,
+            "dealin_rate": 0.0,
+            "net_pts": -125.0
+          },
+          "bad_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 38,
+            "win_rate": 0.1053,
+            "dealin_rate": 0.1053,
+            "net_pts": 673.7
+          },
+          "bad_wait|late|no_threat|riichi_only": {
+            "n": 14,
+            "win_rate": 0.0714,
+            "dealin_rate": 0.2143,
+            "net_pts": -100.0
+          },
+          "bad_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 177,
+            "win_rate": 0.1186,
+            "dealin_rate": 0.2373,
+            "net_pts": -401.1
+          },
+          "bad_wait|late|opp_threat|riichi_only": {
+            "n": 101,
+            "win_rate": 0.1089,
+            "dealin_rate": 0.1485,
+            "net_pts": -737.6
+          },
+          "bad_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 9,
+            "win_rate": 0.3333,
+            "dealin_rate": 0.0,
+            "net_pts": 2566.7
+          },
+          "bad_wait|mid|no_threat|riichi_only": {
+            "n": 6,
+            "win_rate": 0.0,
+            "dealin_rate": 0.1667,
+            "net_pts": -1583.3
+          },
+          "bad_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 84,
+            "win_rate": 0.3452,
+            "dealin_rate": 0.2262,
+            "net_pts": -178.6
+          },
+          "bad_wait|mid|opp_threat|riichi_only": {
+            "n": 54,
+            "win_rate": 0.1852,
+            "dealin_rate": 0.2222,
+            "net_pts": -920.4
+          },
+          "good_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 6,
+            "win_rate": 0.5,
+            "dealin_rate": 0.0,
+            "net_pts": 3566.7
+          },
+          "good_wait|early|no_threat|riichi_only": {
+            "n": 3,
+            "win_rate": 0.0,
+            "dealin_rate": 1.0,
+            "net_pts": -5133.3
+          },
+          "good_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 5,
+            "win_rate": 0.6,
+            "dealin_rate": 0.0,
+            "net_pts": 2760.0
+          },
+          "good_wait|early|opp_threat|riichi_only": {
+            "n": 4,
+            "win_rate": 0.0,
+            "dealin_rate": 0.25,
+            "net_pts": -3550.0
+          },
+          "good_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 4,
+            "win_rate": 0.25,
+            "dealin_rate": 0.0,
+            "net_pts": 1150.0
+          },
+          "good_wait|late|no_threat|riichi_only": {
+            "n": 1,
+            "win_rate": 0.0,
+            "dealin_rate": 0.0,
+            "net_pts": 3000.0
+          },
+          "good_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 17,
+            "win_rate": 0.1765,
+            "dealin_rate": 0.1176,
+            "net_pts": 741.2
+          },
+          "good_wait|late|opp_threat|riichi_only": {
+            "n": 7,
+            "win_rate": 0.0,
+            "dealin_rate": 0.1429,
+            "net_pts": -142.9
+          },
+          "good_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 2,
+            "win_rate": 0.5,
+            "dealin_rate": 0.0,
+            "net_pts": 3850.0
+          },
+          "good_wait|mid|no_threat|riichi_only": {
+            "n": 1,
+            "win_rate": 0.0,
+            "dealin_rate": 0.0,
+            "net_pts": 0.0
+          },
+          "good_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 5,
+            "win_rate": 0.8,
+            "dealin_rate": 0.2,
+            "net_pts": 3100.0
+          },
+          "mid_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 4,
+            "win_rate": 0.25,
+            "dealin_rate": 0.5,
+            "net_pts": -1550.0
+          },
+          "mid_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 14,
+            "win_rate": 0.2857,
+            "dealin_rate": 0.1429,
+            "net_pts": 492.9
+          },
+          "mid_wait|late|opp_threat|riichi_only": {
+            "n": 6,
+            "win_rate": 0.3333,
+            "dealin_rate": 0.0,
+            "net_pts": 1033.3
+          },
+          "mid_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 1,
+            "win_rate": 1.0,
+            "dealin_rate": 0.0,
+            "net_pts": 5800.0
+          },
+          "mid_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 2,
+            "win_rate": 0.5,
+            "dealin_rate": 0.5,
+            "net_pts": 1150.0
+          },
+          "mid_wait|mid|opp_threat|riichi_only": {
+            "n": 2,
+            "win_rate": 0.0,
+            "dealin_rate": 0.5,
+            "net_pts": -6350.0
+          }
+        }
+      }
+    },
+    "mortal": {
+      "riichi": {
+        "all": {
+          "n": 25262,
+          "win_rate": 0.4822,
+          "dealin_rate": 0.1536,
+          "net_pts": 2416.5
+        },
+        "marginals": {
+          "wait": {
+            "good_wait": {
+              "n": 13155,
+              "win_rate": 0.5427,
+              "dealin_rate": 0.1368,
+              "net_pts": 3031.7
+            },
+            "mid_wait": {
+              "n": 2069,
+              "win_rate": 0.4253,
+              "dealin_rate": 0.1837,
+              "net_pts": 1685.0
+            },
+            "bad_wait": {
+              "n": 10038,
+              "win_rate": 0.4147,
+              "dealin_rate": 0.1695,
+              "net_pts": 1761.1
+            }
+          },
+          "turn": {
+            "early": {
+              "n": 11752,
+              "win_rate": 0.5736,
+              "dealin_rate": 0.1201,
+              "net_pts": 3155.4
+            },
+            "mid": {
+              "n": 10212,
+              "win_rate": 0.4333,
+              "dealin_rate": 0.1729,
+              "net_pts": 1992.8
+            },
+            "late": {
+              "n": 3298,
+              "win_rate": 0.3081,
+              "dealin_rate": 0.2135,
+              "net_pts": 1095.5
+            }
+          },
+          "threat": {
+            "opp_threat": {
+              "n": 9733,
+              "win_rate": 0.393,
+              "dealin_rate": 0.2199,
+              "net_pts": 1377.3
+            },
+            "no_threat": {
+              "n": 15529,
+              "win_rate": 0.5382,
+              "dealin_rate": 0.1121,
+              "net_pts": 3067.8
+            }
+          },
+          "yaku": {
+            "has_nonriichi_yaku": {
+              "n": 12412,
+              "win_rate": 0.5012,
+              "dealin_rate": 0.1509,
+              "net_pts": 2939.2
+            },
+            "riichi_only": {
+              "n": 12850,
+              "win_rate": 0.4639,
+              "dealin_rate": 0.1563,
+              "net_pts": 1911.6
+            }
+          }
+        },
+        "cells": {
+          "bad_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 784,
+            "win_rate": 0.523,
+            "dealin_rate": 0.1173,
+            "net_pts": 3775.0
+          },
+          "bad_wait|early|no_threat|riichi_only": {
+            "n": 2990,
+            "win_rate": 0.5411,
+            "dealin_rate": 0.1117,
+            "net_pts": 2807.7
+          },
+          "bad_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 181,
+            "win_rate": 0.3867,
+            "dealin_rate": 0.2486,
+            "net_pts": 1441.4
+          },
+          "bad_wait|early|opp_threat|riichi_only": {
+            "n": 844,
+            "win_rate": 0.404,
+            "dealin_rate": 0.2192,
+            "net_pts": 941.5
+          },
+          "bad_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 128,
+            "win_rate": 0.25,
+            "dealin_rate": 0.1562,
+            "net_pts": 1441.4
+          },
+          "bad_wait|late|no_threat|riichi_only": {
+            "n": 308,
+            "win_rate": 0.2565,
+            "dealin_rate": 0.1558,
+            "net_pts": 732.1
+          },
+          "bad_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 263,
+            "win_rate": 0.2319,
+            "dealin_rate": 0.3042,
+            "net_pts": 247.5
+          },
+          "bad_wait|late|opp_threat|riichi_only": {
+            "n": 625,
+            "win_rate": 0.2496,
+            "dealin_rate": 0.232,
+            "net_pts": 416.6
+          },
+          "bad_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 582,
+            "win_rate": 0.3986,
+            "dealin_rate": 0.1186,
+            "net_pts": 2346.6
+          },
+          "bad_wait|mid|no_threat|riichi_only": {
+            "n": 1553,
+            "win_rate": 0.3741,
+            "dealin_rate": 0.1475,
+            "net_pts": 1405.3
+          },
+          "bad_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 478,
+            "win_rate": 0.3159,
+            "dealin_rate": 0.2594,
+            "net_pts": 673.4
+          },
+          "bad_wait|mid|opp_threat|riichi_only": {
+            "n": 1302,
+            "win_rate": 0.3318,
+            "dealin_rate": 0.2535,
+            "net_pts": 508.7
+          },
+          "good_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 3279,
+            "win_rate": 0.6676,
+            "dealin_rate": 0.0891,
+            "net_pts": 4435.5
+          },
+          "good_wait|early|no_threat|riichi_only": {
+            "n": 1714,
+            "win_rate": 0.6418,
+            "dealin_rate": 0.0887,
+            "net_pts": 3132.4
+          },
+          "good_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 903,
+            "win_rate": 0.5327,
+            "dealin_rate": 0.1783,
+            "net_pts": 2772.5
+          },
+          "good_wait|early|opp_threat|riichi_only": {
+            "n": 492,
+            "win_rate": 0.4797,
+            "dealin_rate": 0.1687,
+            "net_pts": 1498.6
+          },
+          "good_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 301,
+            "win_rate": 0.4153,
+            "dealin_rate": 0.103,
+            "net_pts": 2770.4
+          },
+          "good_wait|late|no_threat|riichi_only": {
+            "n": 149,
+            "win_rate": 0.349,
+            "dealin_rate": 0.1544,
+            "net_pts": 1660.4
+          },
+          "good_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 720,
+            "win_rate": 0.3403,
+            "dealin_rate": 0.2222,
+            "net_pts": 1359.4
+          },
+          "good_wait|late|opp_threat|riichi_only": {
+            "n": 338,
+            "win_rate": 0.3314,
+            "dealin_rate": 0.2396,
+            "net_pts": 882.8
+          },
+          "good_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 1735,
+            "win_rate": 0.5153,
+            "dealin_rate": 0.1239,
+            "net_pts": 3384.5
+          },
+          "good_wait|mid|no_threat|riichi_only": {
+            "n": 947,
+            "win_rate": 0.5586,
+            "dealin_rate": 0.1014,
+            "net_pts": 2983.3
+          },
+          "good_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 1773,
+            "win_rate": 0.4467,
+            "dealin_rate": 0.1918,
+            "net_pts": 2364.2
+          },
+          "good_wait|mid|opp_threat|riichi_only": {
+            "n": 804,
+            "win_rate": 0.4776,
+            "dealin_rate": 0.2065,
+            "net_pts": 1841.4
+          },
+          "mid_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 241,
+            "win_rate": 0.5643,
+            "dealin_rate": 0.0996,
+            "net_pts": 3463.9
+          },
+          "mid_wait|early|no_threat|riichi_only": {
+            "n": 153,
+            "win_rate": 0.5686,
+            "dealin_rate": 0.098,
+            "net_pts": 2739.2
+          },
+          "mid_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 108,
+            "win_rate": 0.4074,
+            "dealin_rate": 0.213,
+            "net_pts": 1134.3
+          },
+          "mid_wait|early|opp_threat|riichi_only": {
+            "n": 63,
+            "win_rate": 0.4603,
+            "dealin_rate": 0.0794,
+            "net_pts": 2257.1
+          },
+          "mid_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 105,
+            "win_rate": 0.3238,
+            "dealin_rate": 0.2,
+            "net_pts": 1185.7
+          },
+          "mid_wait|late|no_threat|riichi_only": {
+            "n": 59,
+            "win_rate": 0.3729,
+            "dealin_rate": 0.1695,
+            "net_pts": 2933.9
+          },
+          "mid_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 173,
+            "win_rate": 0.3064,
+            "dealin_rate": 0.2717,
+            "net_pts": 1123.1
+          },
+          "mid_wait|late|opp_threat|riichi_only": {
+            "n": 129,
+            "win_rate": 0.3488,
+            "dealin_rate": 0.2946,
+            "net_pts": 208.5
+          },
+          "mid_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 320,
+            "win_rate": 0.4906,
+            "dealin_rate": 0.1281,
+            "net_pts": 2748.4
+          },
+          "mid_wait|mid|no_threat|riichi_only": {
+            "n": 181,
+            "win_rate": 0.442,
+            "dealin_rate": 0.1602,
+            "net_pts": 1133.7
+          },
+          "mid_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 338,
+            "win_rate": 0.3402,
+            "dealin_rate": 0.2604,
+            "net_pts": 722.2
+          },
+          "mid_wait|mid|opp_threat|riichi_only": {
+            "n": 199,
+            "win_rate": 0.392,
+            "dealin_rate": 0.196,
+            "net_pts": 603.0
+          }
+        }
+      },
+      "dama": {
+        "all": {
+          "n": 9937,
+          "win_rate": 0.3694,
+          "dealin_rate": 0.1253,
+          "net_pts": 1499.7
+        },
+        "marginals": {
+          "wait": {
+            "good_wait": {
+              "n": 2090,
+              "win_rate": 0.5766,
+              "dealin_rate": 0.0995,
+              "net_pts": 3443.3
+            },
+            "mid_wait": {
+              "n": 733,
+              "win_rate": 0.4802,
+              "dealin_rate": 0.1241,
+              "net_pts": 2462.5
+            },
+            "bad_wait": {
+              "n": 7114,
+              "win_rate": 0.2972,
+              "dealin_rate": 0.133,
+              "net_pts": 829.5
+            }
+          },
+          "turn": {
+            "early": {
+              "n": 3218,
+              "win_rate": 0.4869,
+              "dealin_rate": 0.1097,
+              "net_pts": 2168.3
+            },
+            "mid": {
+              "n": 3872,
+              "win_rate": 0.3815,
+              "dealin_rate": 0.1369,
+              "net_pts": 1475.5
+            },
+            "late": {
+              "n": 2847,
+              "win_rate": 0.2202,
+              "dealin_rate": 0.1272,
+              "net_pts": 776.7
+            }
+          },
+          "threat": {
+            "opp_threat": {
+              "n": 5186,
+              "win_rate": 0.275,
+              "dealin_rate": 0.1483,
+              "net_pts": 696.6
+            },
+            "no_threat": {
+              "n": 4751,
+              "win_rate": 0.4725,
+              "dealin_rate": 0.1002,
+              "net_pts": 2376.3
+            }
+          },
+          "yaku": {
+            "has_nonriichi_yaku": {
+              "n": 6671,
+              "win_rate": 0.4274,
+              "dealin_rate": 0.1351,
+              "net_pts": 2056.2
+            },
+            "riichi_only": {
+              "n": 3266,
+              "win_rate": 0.2511,
+              "dealin_rate": 0.1053,
+              "net_pts": 362.9
+            }
+          }
+        },
+        "cells": {
+          "bad_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 815,
+            "win_rate": 0.5411,
+            "dealin_rate": 0.1141,
+            "net_pts": 2926.3
+          },
+          "bad_wait|early|no_threat|riichi_only": {
+            "n": 877,
+            "win_rate": 0.4014,
+            "dealin_rate": 0.0867,
+            "net_pts": 1204.7
+          },
+          "bad_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 357,
+            "win_rate": 0.3305,
+            "dealin_rate": 0.2213,
+            "net_pts": 658.0
+          },
+          "bad_wait|early|opp_threat|riichi_only": {
+            "n": 310,
+            "win_rate": 0.1935,
+            "dealin_rate": 0.1355,
+            "net_pts": -644.2
+          },
+          "bad_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 296,
+            "win_rate": 0.25,
+            "dealin_rate": 0.125,
+            "net_pts": 1080.1
+          },
+          "bad_wait|late|no_threat|riichi_only": {
+            "n": 174,
+            "win_rate": 0.2126,
+            "dealin_rate": 0.092,
+            "net_pts": 1058.0
+          },
+          "bad_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 1016,
+            "win_rate": 0.1909,
+            "dealin_rate": 0.1496,
+            "net_pts": 312.8
+          },
+          "bad_wait|late|opp_threat|riichi_only": {
+            "n": 623,
+            "win_rate": 0.1091,
+            "dealin_rate": 0.0995,
+            "net_pts": -166.9
+          },
+          "bad_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 644,
+            "win_rate": 0.3929,
+            "dealin_rate": 0.1444,
+            "net_pts": 1419.9
+          },
+          "bad_wait|mid|no_threat|riichi_only": {
+            "n": 511,
+            "win_rate": 0.2916,
+            "dealin_rate": 0.1135,
+            "net_pts": 715.3
+          },
+          "bad_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 913,
+            "win_rate": 0.2935,
+            "dealin_rate": 0.1884,
+            "net_pts": 720.0
+          },
+          "bad_wait|mid|opp_threat|riichi_only": {
+            "n": 578,
+            "win_rate": 0.173,
+            "dealin_rate": 0.1142,
+            "net_pts": -399.1
+          },
+          "good_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 511,
+            "win_rate": 0.775,
+            "dealin_rate": 0.045,
+            "net_pts": 5142.9
+          },
+          "good_wait|early|no_threat|riichi_only": {
+            "n": 24,
+            "win_rate": 0.4167,
+            "dealin_rate": 0.2083,
+            "net_pts": 483.3
+          },
+          "good_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 166,
+            "win_rate": 0.5723,
+            "dealin_rate": 0.1084,
+            "net_pts": 2406.0
+          },
+          "good_wait|early|opp_threat|riichi_only": {
+            "n": 5,
+            "win_rate": 0.8,
+            "dealin_rate": 0.0,
+            "net_pts": 4040.0
+          },
+          "good_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 138,
+            "win_rate": 0.442,
+            "dealin_rate": 0.0507,
+            "net_pts": 3150.0
+          },
+          "good_wait|late|no_threat|riichi_only": {
+            "n": 13,
+            "win_rate": 0.0769,
+            "dealin_rate": 0.1538,
+            "net_pts": 269.2
+          },
+          "good_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 308,
+            "win_rate": 0.3052,
+            "dealin_rate": 0.1753,
+            "net_pts": 1529.2
+          },
+          "good_wait|late|opp_threat|riichi_only": {
+            "n": 36,
+            "win_rate": 0.2222,
+            "dealin_rate": 0.1111,
+            "net_pts": 844.4
+          },
+          "good_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 429,
+            "win_rate": 0.683,
+            "dealin_rate": 0.0746,
+            "net_pts": 4390.2
+          },
+          "good_wait|mid|no_threat|riichi_only": {
+            "n": 23,
+            "win_rate": 0.4348,
+            "dealin_rate": 0.1304,
+            "net_pts": 2926.1
+          },
+          "good_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 419,
+            "win_rate": 0.5394,
+            "dealin_rate": 0.1408,
+            "net_pts": 2924.3
+          },
+          "good_wait|mid|opp_threat|riichi_only": {
+            "n": 18,
+            "win_rate": 0.3889,
+            "dealin_rate": 0.0556,
+            "net_pts": 1211.1
+          },
+          "mid_wait|early|no_threat|has_nonriichi_yaku": {
+            "n": 74,
+            "win_rate": 0.7162,
+            "dealin_rate": 0.0946,
+            "net_pts": 4227.0
+          },
+          "mid_wait|early|no_threat|riichi_only": {
+            "n": 10,
+            "win_rate": 0.3,
+            "dealin_rate": 0.2,
+            "net_pts": -1580.0
+          },
+          "mid_wait|early|opp_threat|has_nonriichi_yaku": {
+            "n": 56,
+            "win_rate": 0.5714,
+            "dealin_rate": 0.1071,
+            "net_pts": 2537.5
+          },
+          "mid_wait|early|opp_threat|riichi_only": {
+            "n": 13,
+            "win_rate": 0.2308,
+            "dealin_rate": 0.1538,
+            "net_pts": 215.4
+          },
+          "mid_wait|late|no_threat|has_nonriichi_yaku": {
+            "n": 63,
+            "win_rate": 0.5079,
+            "dealin_rate": 0.0635,
+            "net_pts": 3995.2
+          },
+          "mid_wait|late|no_threat|riichi_only": {
+            "n": 8,
+            "win_rate": 0.25,
+            "dealin_rate": 0.0,
+            "net_pts": 812.5
+          },
+          "mid_wait|late|opp_threat|has_nonriichi_yaku": {
+            "n": 150,
+            "win_rate": 0.3733,
+            "dealin_rate": 0.1333,
+            "net_pts": 2235.3
+          },
+          "mid_wait|late|opp_threat|riichi_only": {
+            "n": 22,
+            "win_rate": 0.0,
+            "dealin_rate": 0.1818,
+            "net_pts": -1786.4
+          },
+          "mid_wait|mid|no_threat|has_nonriichi_yaku": {
+            "n": 131,
+            "win_rate": 0.5802,
+            "dealin_rate": 0.1298,
+            "net_pts": 3684.0
+          },
+          "mid_wait|mid|no_threat|riichi_only": {
+            "n": 10,
+            "win_rate": 0.2,
+            "dealin_rate": 0.1,
+            "net_pts": -160.0
+          },
+          "mid_wait|mid|opp_threat|has_nonriichi_yaku": {
+            "n": 185,
+            "win_rate": 0.4811,
+            "dealin_rate": 0.1514,
+            "net_pts": 1739.5
+          },
+          "mid_wait|mid|opp_threat|riichi_only": {
+            "n": 11,
+            "win_rate": 0.3636,
+            "dealin_rate": 0.0,
+            "net_pts": 554.5
+          }
+        }
+      }
+    }
+  },
+  "open_call_audit": {
+    "mahjax": {
+      "calls": 13210,
+      "no_legal_discard": 0,
+      "passed": 13210,
+      "passed_rate": 1.0,
+      "blocked": 0,
+      "blocked_rate": 0.0,
+      "passed_split": {
+        "advance": 13018,
+        "tenpai_keep": 192
+      },
+      "by_call_type": {
+        "chi": {
+          "passed": 4732,
+          "blocked": 0
+        },
+        "pon": {
+          "passed": 8387,
+          "blocked": 0
+        },
+        "daiminkan": {
+          "passed": 91,
+          "blocked": 0
+        }
+      },
+      "passed_outcome": {
+        "n": 13210,
+        "win_rate": 0.2904,
+        "dealin_rate": 0.1485,
+        "net_pts": -164.8
+      },
+      "blocked_outcome": {
+        "n": 0,
+        "win_rate": 0.0,
+        "dealin_rate": 0.0,
+        "net_pts": 0.0
+      },
+      "blocked_types": {
+        "chiitoi_tie": {
+          "n": 0,
+          "win_rate": 0.0,
+          "dealin_rate": 0.0,
+          "net_pts": 0.0,
+          "share_of_calls": 0.0
+        },
+        "yakuhai_pair_pon": {
+          "n": 0,
+          "win_rate": 0.0,
+          "dealin_rate": 0.0,
+          "net_pts": 0.0,
+          "share_of_calls": 0.0
+        },
+        "flat_other": {
+          "n": 0,
+          "win_rate": 0.0,
+          "dealin_rate": 0.0,
+          "net_pts": 0.0,
+          "share_of_calls": 0.0
+        },
+        "worse": {
+          "n": 0,
+          "win_rate": 0.0,
+          "dealin_rate": 0.0,
+          "net_pts": 0.0,
+          "share_of_calls": 0.0
+        }
+      },
+      "passed_by_after_sh_dora": {
+        "after_0": {
+          "dora_0": {
+            "n": 1329,
+            "win_rate": 0.4417,
+            "dealin_rate": 0.149,
+            "net_pts": -208.2
+          },
+          "dora_1": {
+            "n": 1524,
+            "win_rate": 0.3773,
+            "dealin_rate": 0.168,
+            "net_pts": 81.4
+          },
+          "dora_2plus": {
+            "n": 1370,
+            "win_rate": 0.3314,
+            "dealin_rate": 0.1715,
+            "net_pts": 1139.0
+          },
+          "all": {
+            "n": 4223,
+            "win_rate": 0.3827,
+            "dealin_rate": 0.1632,
+            "net_pts": 333.3
+          }
+        },
+        "after_1": {
+          "dora_0": {
+            "n": 1703,
+            "win_rate": 0.2883,
+            "dealin_rate": 0.1327,
+            "net_pts": -710.5
+          },
+          "dora_1": {
+            "n": 2067,
+            "win_rate": 0.2419,
+            "dealin_rate": 0.1345,
+            "net_pts": -428.8
+          },
+          "dora_2plus": {
+            "n": 1649,
+            "win_rate": 0.188,
+            "dealin_rate": 0.151,
+            "net_pts": -44.5
+          },
+          "all": {
+            "n": 5419,
+            "win_rate": 0.2401,
+            "dealin_rate": 0.139,
+            "net_pts": -400.4
+          }
+        },
+        "after_2plus": {
+          "dora_0": {
+            "n": 1337,
+            "win_rate": 0.2842,
+            "dealin_rate": 0.1331,
+            "net_pts": -729.5
+          },
+          "dora_1": {
+            "n": 1346,
+            "win_rate": 0.2548,
+            "dealin_rate": 0.1374,
+            "net_pts": -238.6
+          },
+          "dora_2plus": {
+            "n": 693,
+            "win_rate": 0.202,
+            "dealin_rate": 0.1674,
+            "net_pts": -193.5
+          },
+          "all": {
+            "n": 3376,
+            "win_rate": 0.2556,
+            "dealin_rate": 0.1419,
+            "net_pts": -423.8
+          }
+        },
+        "tenpai_keep": {
+          "dora_0": {
+            "n": 67,
+            "win_rate": 0.2836,
+            "dealin_rate": 0.209,
+            "net_pts": -703.0
+          },
+          "dora_1": {
+            "n": 52,
+            "win_rate": 0.2885,
+            "dealin_rate": 0.1923,
+            "net_pts": -434.6
+          },
+          "dora_2plus": {
+            "n": 73,
+            "win_rate": 0.3014,
+            "dealin_rate": 0.2329,
+            "net_pts": 1160.3
+          },
+          "all": {
+            "n": 192,
+            "win_rate": 0.2917,
+            "dealin_rate": 0.2135,
+            "net_pts": 78.1
+          }
+        }
+      }
+    },
+    "mortal": {
+      "calls": 54515,
+      "no_legal_discard": 0,
+      "passed": 46981,
+      "passed_rate": 0.8618,
+      "blocked": 7534,
+      "blocked_rate": 0.1382,
+      "passed_split": {
+        "advance": 46379,
+        "tenpai_keep": 602
+      },
+      "by_call_type": {
+        "chi": {
+          "passed": 19536,
+          "blocked": 909
+        },
+        "pon": {
+          "passed": 27383,
+          "blocked": 6602
+        },
+        "daiminkan": {
+          "passed": 62,
+          "blocked": 23
+        }
+      },
+      "passed_outcome": {
+        "n": 46981,
+        "win_rate": 0.376,
+        "dealin_rate": 0.1401,
+        "net_pts": 705.7
+      },
+      "blocked_outcome": {
+        "n": 7534,
+        "win_rate": 0.3062,
+        "dealin_rate": 0.1553,
+        "net_pts": 530.3
+      },
+      "blocked_types": {
+        "chiitoi_tie": {
+          "n": 4279,
+          "win_rate": 0.3026,
+          "dealin_rate": 0.157,
+          "net_pts": 527.7,
+          "share_of_calls": 0.0785
+        },
+        "yakuhai_pair_pon": {
+          "n": 1593,
+          "win_rate": 0.3471,
+          "dealin_rate": 0.1375,
+          "net_pts": 412.9,
+          "share_of_calls": 0.0292
+        },
+        "flat_other": {
+          "n": 1030,
+          "win_rate": 0.2699,
+          "dealin_rate": 0.1903,
+          "net_pts": 466.7,
+          "share_of_calls": 0.0189
+        },
+        "worse": {
+          "n": 632,
+          "win_rate": 0.2864,
+          "dealin_rate": 0.1313,
+          "net_pts": 947.8,
+          "share_of_calls": 0.0116
+        }
+      },
+      "passed_by_after_sh_dora": {
+        "after_0": {
+          "dora_0": {
+            "n": 6355,
+            "win_rate": 0.4859,
+            "dealin_rate": 0.112,
+            "net_pts": 651.3
+          },
+          "dora_1": {
+            "n": 6010,
+            "win_rate": 0.4509,
+            "dealin_rate": 0.1288,
+            "net_pts": 1010.3
+          },
+          "dora_2plus": {
+            "n": 5468,
+            "win_rate": 0.4018,
+            "dealin_rate": 0.158,
+            "net_pts": 2047.4
+          },
+          "all": {
+            "n": 17833,
+            "win_rate": 0.4483,
+            "dealin_rate": 0.1318,
+            "net_pts": 1200.4
+          }
+        },
+        "after_1": {
+          "dora_0": {
+            "n": 6446,
+            "win_rate": 0.3802,
+            "dealin_rate": 0.1294,
+            "net_pts": 171.5
+          },
+          "dora_1": {
+            "n": 6248,
+            "win_rate": 0.3396,
+            "dealin_rate": 0.1421,
+            "net_pts": 363.8
+          },
+          "dora_2plus": {
+            "n": 5228,
+            "win_rate": 0.2936,
+            "dealin_rate": 0.171,
+            "net_pts": 958.5
+          },
+          "all": {
+            "n": 17922,
+            "win_rate": 0.3408,
+            "dealin_rate": 0.146,
+            "net_pts": 468.1
+          }
+        },
+        "after_2plus": {
+          "dora_0": {
+            "n": 4506,
+            "win_rate": 0.3273,
+            "dealin_rate": 0.1227,
+            "net_pts": -49.2
+          },
+          "dora_1": {
+            "n": 3914,
+            "win_rate": 0.3035,
+            "dealin_rate": 0.1487,
+            "net_pts": 147.7
+          },
+          "dora_2plus": {
+            "n": 2204,
+            "win_rate": 0.2781,
+            "dealin_rate": 0.1838,
+            "net_pts": 752.9
+          },
+          "all": {
+            "n": 10624,
+            "win_rate": 0.3084,
+            "dealin_rate": 0.145,
+            "net_pts": 189.7
+          }
+        },
+        "tenpai_keep": {
+          "dora_0": {
+            "n": 271,
+            "win_rate": 0.5314,
+            "dealin_rate": 0.0996,
+            "net_pts": 1939.5
+          },
+          "dora_1": {
+            "n": 187,
+            "win_rate": 0.4225,
+            "dealin_rate": 0.1444,
+            "net_pts": 1833.2
+          },
+          "dora_2plus": {
+            "n": 144,
+            "win_rate": 0.4306,
+            "dealin_rate": 0.1597,
+            "net_pts": 3307.6
+          },
+          "all": {
+            "n": 602,
+            "win_rate": 0.4734,
+            "dealin_rate": 0.1279,
+            "net_pts": 2233.7
+          }
+        }
+      }
+    }
+  },
+  "duplicate_grouping": {
+    "groups": 1000,
+    "paired_blocks": 1000,
+    "incomplete_or_ambiguous_groups": 0,
+    "logs_without_east1_0honba_first": 0,
+    "paired_blocks_with_seed_mismatch": 0,
+    "seeds_split_across_keys": 0,
+    "logs_with_seed": 4000,
+    "files": 4000,
+    "kyoku": 42264,
+    "calls_skipped_inconsistent_hand": 0,
+    "kyoku_score_transitions_checked": 38264,
+    "kyoku_score_mismatch": 0
+  },
+  "log_dir": "logs_dev1000_t1p_treat_a60",
+  "provenance": {
+    "git_commit": null,
+    "git_dirty": null,
+    "mahjax_version": "0.3.3",
+    "jax_version": "0.10.2",
+    "env_id": "red_4p",
+    "round_modes": null,
+    "module_sha256s": {
+      "diag_dev1000_deep.py": "ef69ea8dad57011cd856093cc797ff7191ac35b1a2234231675f710d873bb9a5",
+      "diag_call_shanten_logs.py": "fdbe60c09f567eb177ffafe5c0bebe3ab349090d76b135faae25a14c0b9091d7",
+      "diag_mortal_breakdown.py": "da4d9b7cb3845ffb7a823f6dfd503716064d6d928bf3ccc912f8d2cd97c49306",
+      "fast_mahjax.py": "5a3b754fd1d0b4b870343959c1f4f4ee534fba33af383f02fdc0a093846c7358"
+    }
+  }
+}

@@ -1,0 +1,130 @@
+{
+  "files": 4000,
+  "elapsed_sec": 1.65,
+  "sides": {
+    "mahjax": {
+      "kyoku": 42264,
+      "open_kyoku": 9288,
+      "open_rate": 0.2198,
+      "first_call": {
+        "total_calls": 9288,
+        "yaku_confirmed": {
+          "n": 7162,
+          "share": 0.7711,
+          "win_rate": 0.3128,
+          "dealin_rate": 0.1495,
+          "net_pts": -72.5
+        },
+        "yaku_plausible": {
+          "n": 1841,
+          "share": 0.1982,
+          "win_rate": 0.1646,
+          "dealin_rate": 0.1293,
+          "net_pts": -577.4
+        },
+        "yaku_dead_or_remote": {
+          "n": 285,
+          "share": 0.0307,
+          "win_rate": 0.0035,
+          "dealin_rate": 0.0982,
+          "net_pts": -1608.4
+        }
+      },
+      "all_calls": {
+        "total_calls": 13210,
+        "yaku_confirmed": {
+          "n": 10594,
+          "share": 0.802,
+          "win_rate": 0.3264,
+          "dealin_rate": 0.1521,
+          "net_pts": -24.0
+        },
+        "yaku_plausible": {
+          "n": 2232,
+          "share": 0.169,
+          "win_rate": 0.1685,
+          "dealin_rate": 0.1366,
+          "net_pts": -610.9
+        },
+        "yaku_dead_or_remote": {
+          "n": 384,
+          "share": 0.0291,
+          "win_rate": 0.0052,
+          "dealin_rate": 0.1198,
+          "net_pts": -1458.3
+        }
+      },
+      "open_end_states": {
+        "won": 2544,
+        "dealin": 1337,
+        "ryukyoku_tenpai_yaku": 480,
+        "ryukyoku_tenpai_noyaku": 188,
+        "ryukyoku_noten": 841,
+        "other_win": 3898,
+        "ryukyoku_tenpai_noyaku_share": 0.2814
+      }
+    },
+    "mortal": {
+      "kyoku": 126792,
+      "open_kyoku": 37022,
+      "open_rate": 0.292,
+      "first_call": {
+        "total_calls": 37022,
+        "yaku_confirmed": {
+          "n": 27000,
+          "share": 0.7293,
+          "win_rate": 0.37,
+          "dealin_rate": 0.1393,
+          "net_pts": 573.4
+        },
+        "yaku_plausible": {
+          "n": 8623,
+          "share": 0.2329,
+          "win_rate": 0.2883,
+          "dealin_rate": 0.1363,
+          "net_pts": 472.6
+        },
+        "yaku_dead_or_remote": {
+          "n": 1399,
+          "share": 0.0378,
+          "win_rate": 0.2173,
+          "dealin_rate": 0.1237,
+          "net_pts": -195.6
+        }
+      },
+      "all_calls": {
+        "total_calls": 54515,
+        "yaku_confirmed": {
+          "n": 42760,
+          "share": 0.7844,
+          "win_rate": 0.3885,
+          "dealin_rate": 0.144,
+          "net_pts": 752.9
+        },
+        "yaku_plausible": {
+          "n": 10027,
+          "share": 0.1839,
+          "win_rate": 0.2958,
+          "dealin_rate": 0.1378,
+          "net_pts": 515.4
+        },
+        "yaku_dead_or_remote": {
+          "n": 1728,
+          "share": 0.0317,
+          "win_rate": 0.2274,
+          "dealin_rate": 0.1233,
+          "net_pts": -120.9
+        }
+      },
+      "open_end_states": {
+        "won": 12781,
+        "dealin": 5108,
+        "ryukyoku_tenpai_yaku": 2101,
+        "ryukyoku_tenpai_noyaku": 523,
+        "ryukyoku_noten": 2096,
+        "other_win": 14413,
+        "ryukyoku_tenpai_noyaku_share": 0.1993
+      }
+    }
+  }
+}

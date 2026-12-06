@@ -82,7 +82,18 @@ def _policy_logits(ap, st, sc):
     return lg
 
 
-def _rollout_one(env, st_init, ap, grp_t, sc, seat, key, forbid_riichi_seat=-1, max_steps=120):
+from call_shanten import GUARD_MODES, call_guard_blocked
+
+
+def _eff_mask(st, sc, guard_mode: str):
+    mask = st.legal_action_mask
+    if guard_mode == 'off':
+        return mask
+    return mask & ~call_guard_blocked(st, sc, guard_mode)
+
+
+def _rollout_one(env, st_init, ap, grp_t, sc, seat, key, forbid_riichi_seat=-1, max_steps=120,
+                 guard_mode: str = 'off'):
     """Deterministic (greedy) rollout to kyoku termination under actor policy ap.
     Uses shared `key` for env step RNG (CRN across branches)."""
     step_fn = functools.partial(step_skip_forced, env)
@@ -95,7 +106,12 @@ def _rollout_one(env, st_init, ap, grp_t, sc, seat, key, forbid_riichi_seat=-1, 
         st, i, k = c
         k, ks = jax.random.split(k)
         lg = _policy_logits(ap, st, sc)
-        mask = st.legal_action_mask
+        raw_mask = st.legal_action_mask
+        if guard_mode == 'off':
+            mask = raw_mask
+        else:
+            is_actor = st.current_player.astype(jnp.int32) == jnp.asarray(seat, dtype=jnp.int32)
+            mask = jnp.where(is_actor, raw_mask & ~call_guard_blocked(st, sc, guard_mode), raw_mask)
         is_forbid = (jnp.asarray(forbid_riichi_seat, dtype=jnp.int32) >= 0) & (
             st.current_player.astype(jnp.int32) == jnp.asarray(forbid_riichi_seat, dtype=jnp.int32)
         )
@@ -112,12 +128,13 @@ def _rollout_one(env, st_init, ap, grp_t, sc, seat, key, forbid_riichi_seat=-1, 
 
 
 def crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int = 120,
-                       dama_mode: str = 'sustained'):
+                       dama_mode: str = 'sustained', guard_mode: str = 'off'):
     """Evaluate Q_CRN(RIICHI) - Q_CRN(DAMA) from a single state `st0` where RIICHI is legal.
     dama_mode: 'sustained' = RIICHI forbidden for this seat until the round ends; 'one_turn' = only now.
     Returns (A_crn, se, r_R_mean, r_D_mean, deltas(K,))."""
     step_fn = functools.partial(step_skip_forced, env)
     assert dama_mode in ('sustained', 'one_turn'), dama_mode
+    assert guard_mode in GUARD_MODES, guard_mode
     seat = st0.current_player.astype(jnp.int32)
     forbid_seat = seat if dama_mode == 'sustained' else jnp.int32(-1)
     mask0 = st0.legal_action_mask
@@ -136,8 +153,10 @@ def crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int
         st_w = permute_unseen_wall(st0, k_perm)
         st_R, _ = step_fn(st_w, a_R, k_step)
         st_D, _ = step_fn(st_w, a_D, k_step)
-        r_R = _rollout_one(env, st_R, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1, max_steps=max_steps)
-        r_D = _rollout_one(env, st_D, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=forbid_seat, max_steps=max_steps)
+        r_R = _rollout_one(env, st_R, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1,
+                           max_steps=max_steps, guard_mode=guard_mode)
+        r_D = _rollout_one(env, st_D, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=forbid_seat,
+                           max_steps=max_steps, guard_mode=guard_mode)
         return r_R, r_D
 
     r_Rs, r_Ds = jax.vmap(one_world)(keys)
@@ -147,12 +166,14 @@ def crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int
     return a_crn, se, jnp.mean(r_Rs), jnp.mean(r_Ds), deltas
 
 
-def crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int = 120):
+def crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int = 120,
+                     guard_mode: str = 'off'):
     """Evaluate Q_CRN(Best Call) - Q_CRN(PASS) from a single state `st0` where a call + PASS are legal.
     Returns (A_crn, se, r_C_mean, r_P_mean, deltas(K,))."""
     step_fn = functools.partial(step_skip_forced, env)
+    assert guard_mode in GUARD_MODES, guard_mode
     seat = st0.current_player.astype(jnp.int32)
-    mask0 = st0.legal_action_mask
+    mask0 = _eff_mask(st0, sc, guard_mode)
     lg0 = _policy_logits(ap, st0, sc)
 
     mask_C = mask0 & _CALL_MASK
@@ -166,8 +187,10 @@ def crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int =
         st_w = permute_unseen_wall(st0, k_perm)
         st_C, _ = step_fn(st_w, a_C, k_step)
         st_P, _ = step_fn(st_w, a_P, k_step)
-        r_C = _rollout_one(env, st_C, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1, max_steps=max_steps)
-        r_P = _rollout_one(env, st_P, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1, max_steps=max_steps)
+        r_C = _rollout_one(env, st_C, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1,
+                           max_steps=max_steps, guard_mode=guard_mode)
+        r_P = _rollout_one(env, st_P, ap, grp_t, sc, seat, k_roll, forbid_riichi_seat=-1,
+                           max_steps=max_steps, guard_mode=guard_mode)
         return r_C, r_P
 
     r_Cs, r_Ps = jax.vmap(one_world)(keys)
@@ -179,12 +202,14 @@ def crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K: int = 16, max_steps: int =
 
 def make_crn_aux_step(env, opt_a, n_crn: int = 16, K: int = 16, crn_tau: float = 0.05,
                       crn_coef: float = 0.5, crn_call_coef: float = 0.5,
-                      harvest_steps: int = 24, max_steps: int = 100, dama_mode: str = 'sustained'):
+                      harvest_steps: int = 24, max_steps: int = 100, dama_mode: str = 'sustained',
+                      guard_mode: str = 'off'):
     """Build a JIT-compiled training-time CRN branching auxiliary update step.
     Harvests up to `n_crn` Riichi-legal and `n_crn` Call-legal states from a live
     env-state batch, evaluates K-world CRN advantages (stop_gradient), and applies
     one confidence-weighted soft-target BCE update to actor_params via opt_a."""
     import optax
+    assert guard_mode in GUARD_MODES, guard_mode
 
     step_fn = functools.partial(step_skip_forced, env)
     v_step = jax.vmap(step_fn, in_axes=(0, 0, 0))
@@ -203,15 +228,16 @@ def make_crn_aux_step(env, opt_a, n_crn: int = 16, K: int = 16, crn_tau: float =
         mask_D = mask0.at[_A_RIICHI].set(False)
         a_D = jnp.argmax(masked_logits(lg0, mask_D)).astype(jnp.int32)
         a_crn, se, _, _, _ = crn_riichi_vs_dama(env, st0, ap, grp_t, sc, key, K=K, max_steps=max_steps,
-                                                  dama_mode=dama_mode)
+                                                  dama_mode=dama_mode, guard_mode=guard_mode)
         return a_crn, se, a_D
 
     def _eval_call_one(st0, ap, grp_t, sc, key):
-        mask0 = st0.legal_action_mask
+        mask0 = _eff_mask(st0, sc, guard_mode)
         lg0 = _policy_logits(ap, st0, sc)
         mask_C = mask0 & _CALL_MASK
         a_C = jnp.argmax(masked_logits(lg0, mask_C)).astype(jnp.int32)
-        a_crn, se, _, _, _ = crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K=K, max_steps=max_steps)
+        a_crn, se, _, _, _ = crn_call_vs_pass(env, st0, ap, grp_t, sc, key, K=K, max_steps=max_steps,
+                                              guard_mode=guard_mode)
         return a_crn, se, a_C
 
     v_eval_r = jax.vmap(_eval_riichi_one, in_axes=(0, None, None, None, 0))
@@ -229,7 +255,8 @@ def make_crn_aux_step(env, opt_a, n_crn: int = 16, K: int = 16, crn_tau: float =
         def _harvest_body(carry, _):
             st, st_r, has_r, st_c, has_c, k = carry
             k, ks, ka = jax.random.split(k, 3)
-            m = st.legal_action_mask
+            m = st.legal_action_mask if guard_mode == 'off' else jax.vmap(
+                lambda st_: _eff_mask(st_, sc, guard_mode))(st)
             is_r = (~st.terminated) & m[:, _A_RIICHI] & m.at[:, _A_RIICHI].set(False).any(axis=-1)
             is_c = (~st.terminated) & m[:, _A_PASS] & (m & _CALL_MASK[None, :]).any(axis=-1)
 

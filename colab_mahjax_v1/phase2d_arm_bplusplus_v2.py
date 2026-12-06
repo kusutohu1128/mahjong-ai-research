@@ -98,7 +98,7 @@ from fast_mahjax import (  # noqa: E402
     sym18_tok_tile_id,
 )
 from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
-from call_shanten import GUARD_MODES, call_shanten_table, guard_blocked_from_table  # noqa: E402
+from call_shanten import GUARD_MODES, call_guard_blocked, call_shanten_table, guard_blocked_from_table  # noqa: E402
 from provenance_meta import (git_provenance, lineage_provenance, mahjax_provenance, module_sha256s,  # noqa: E402
                              sha256_file)
 from phase2_ab_trainer import (  # noqa: E402
@@ -418,7 +418,12 @@ def build(args):
         nonadv = guard_blocked_from_table(cur, after, legal, m, 'advance_or_tenpai')
         if guard_mode == 'off':
             return m, nonadv
-        blocked = nonadv if guard_mode == 'advance_or_tenpai' else guard_blocked_from_table(cur, after, legal, m, guard_mode)
+        if guard_mode == 'advance_or_tenpai':
+            blocked = nonadv
+        elif guard_mode == 'advance_normal_or_yakuhai':
+            blocked = jax.vmap(call_guard_blocked, in_axes=(0, None, None))(st, sc, guard_mode)
+        else:
+            blocked = guard_blocked_from_table(cur, after, legal, m, guard_mode)
         return m & ~blocked, nonadv
 
     def guarded_mask(st, sc):
@@ -1027,6 +1032,8 @@ def build_eval(args):
         m = st.legal_action_mask
         if guard_mode == 'off':
             return m
+        if guard_mode == 'advance_normal_or_yakuhai':
+            return m & ~jax.vmap(call_guard_blocked, in_axes=(0, None, None))(st, sc, guard_mode)
         cur, after, legal = cs_table_v(st, sc)
         return m & ~guard_blocked_from_table(cur, after, legal, m, guard_mode)
     obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)),
@@ -1459,7 +1466,7 @@ def main():
         crn_step_fn = make_crn_aux_step(
             fns['env'], fns['opt_a'], n_crn=args.crn_n, K=args.crn_k,
             crn_tau=args.crn_tau, crn_coef=args.crn_coef, crn_call_coef=args.crn_call_coef,
-            dama_mode=args.crn_dama_mode)
+            dama_mode=args.crn_dama_mode, guard_mode=args.train_call_shanten_guard)
         crn_tmp = crn_step_fn(_copy_tree(actor_p), _copy_tree(aos), grp_p, sc, c_tmp[0], wk, jnp.float32(1.0))
         jax.block_until_ready(crn_tmp)
         del crn_tmp

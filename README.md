@@ -4,9 +4,31 @@
 
 An independent research project using four-player Japanese riichi mahjong as a testbed for accelerator-native simulation, self-play from random initialization, variance reduction and reproducible evaluation.
 
-**Research update: 2026-12-04 (JST).** From-scratch JAX self-play remains weaker than three frozen Mortal V4 opponents (mean rank 2.50 = equal strength). On a new 4,000-game development set (Dev-1000: 1,000 wall seeds × 4 seats), the best policy, `T1'-Treat`, reached mean rank 2.7653 (95% CI [2.7335, 2.7973]) against 2.9075 for the v5 initial checkpoint. The paired difference, -0.1423 [-0.1845, -0.0995], excludes zero, but it bundles about 8 h of further lineage training, call-shanten input features and an inference-time call guard, so individual contributions are not separated. The pre-registered primary comparison (training-time call guard, `T1'-Treat − T1'-Ctrl`) was -0.0150 [-0.0560, +0.0258], inconclusive with one training seed. The v5 initial checkpoint's earlier 400-game development value (2.8050) lies outside its Dev-1000 interval, so its apparent advantage over later checkpoints on that small set was sampling noise plus setting selection. A log diagnosis found that 35.0% of the previous checkpoint's calls did not advance shanten; adding an inference-time guard to the same weights changed the 400-game development result by -0.0900 [-0.1650, -0.0125] (`alpha=60`). Neither change was detectable on the 4,096-game internal ladder (2.5114, 2.5043). A separate holdout (`seed_start=2000000`) was run four times earlier on December 4 (two checkpoints x two inference settings, chosen after development results): 2.7900-2.8325; it is now retired. **Erratum:** all v5-lineage training runs up to `step5_pool` / `step7` used a mis-specified defensive-opponent penalty (tsumogiri was never penalised), and the CRN target was wrongly described as unbiased; see [errata](docs/ERRATA.md). The `T1'` stage was trained with the fixed code but resumes from `step5_pool`, whose lineage is affected. Evaluation numbers are unaffected; the affected runs have not been repeated.
+**Research update: 2026-12-06 (JST).** From-scratch JAX self-play remains weaker than three frozen Mortal V4 opponents (mean rank 2.50 = equal strength), but reached a new best on the 4,000-game development set (Dev-1000: 1,000 wall seeds × 4 seats). Factoring out the December 4 bundled comparison (R1–R4) confirmed that `step5_pool` lineage training itself contributed -0.1048 [-0.1483, -0.0620] mean rank (+8.45 pt/game), whereas `risk_alpha=60` had near-zero effect (-0.0010 [-0.0218, +0.0203]), so `alpha=0` is now standard. In a 2-hour equal-compute controlled test (`T2b`, seed `20261208`, guard v2 `advance_normal_or_yakuhai`), the CRN arm (`T2b-Treat`) reached **2.7245 [2.6930, 2.7560]** (-17.30 pt/game; cumulative -0.1830 [-0.2265, -0.1410] vs v5 initial), compared with 2.7600 [2.7280, 2.7927] (-21.15 pt/game) for the no-CRN control (`T2b-Ctrl`): paired difference -0.0355 [-0.0768, +0.0065] in rank (one training seed, CI crosses zero) and +3.85 [+0.60, +7.05] in Tenhou pt/game. A CPU online client (`riichilab_bot.py`) running `T2b-Treat` passed validation (`fallback=0`, `p99=5.43 ms`) and logged 153 ranked games on RiichiLab at mean rank 2.2876 (`fallbacks=0`, mixed external opponents; not a substitute for the Mortal V4 benchmark). Zero-training Phase 0 diagnostics (D0-a–D0-f) then identified the main structural bottlenecks behind the ~2.72 plateau: **90.9%** of Mortal Q-regret comes from discards (54.3% from early closed discards `t<=5, sh>=2`), the 34-tile tensor lacks per-tile wind/yakuhai flags (causing isolated guest winds to be kept 59.5% vs Mortal's 22.1%), all-last call rate is flat across placements (26.2% first vs 26.0% fourth; 45.7% last-place lock-in wins vs Mortal's 16.1%), 53.2% of non-riichi discards are logit-saturated (`p_top1 > 0.99`), and 1-ply rollout lookahead did not break the plateau (2.5104 [2.333, 2.688] over 96 games). The next phase transitions to a clean from-scratch architecture and observation redesign (`HakuZero-v7`). See [errata](docs/ERRATA.md) for earlier lineage caveats; the sealed holdout (`seed_start=3000000`) remains unused.
 
-日本語: [最新の研究概要 (12/04)](docs/MAHJAX_RESEARCH_20261204.md) · [12月3日の研究](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md) · [Seed台帳](docs/SEED_LEDGER.md)
+日本語: [最新の研究ノート (12/05–06)](docs/MAHJAX_RESEARCH_20261206.md) · [12月4日の研究](docs/MAHJAX_RESEARCH_20261204.md) · [12月3日の研究](docs/MAHJAX_RESEARCH_20261203.md) · [12月2日の研究](docs/MAHJAX_RESEARCH_20261202.md) · [従来の研究](docs/OVERVIEW_JA.md) · [Seed台帳](docs/SEED_LEDGER.md)
+
+## December 5–6: Dev-1000 decomposition, 2 h CRN control (`T2b`), RiichiLab deployment and Phase 0 diagnostics
+
+### Dev-1000 (`seed_start=1100000`, `seed_key=2026120501`, 1,000 wall seeds × 4 seats = 4,000 games vs 3× Mortal V4)
+
+| Policy / run | Inference (`alpha`, guard) | Mean rank | 95% bootstrap CI | Tenhou pt/game | Win / Deal-in / Call |
+| --- | --- | ---: | --- | ---: | ---: |
+| `v5` initial 45 min | `a60`, `off` | 2.9075 | [2.8748, 2.9402] | -32.31 | 16.87% / 15.99% / 15.62% |
+| R3: `v5` initial 45 min | `a60`, `v1` | 2.8973 | [2.8647, 2.9295] | -31.56 | 16.64% / 15.94% / 10.79% |
+| R4: `step5_pool` 45 min | `a60`, `v1` | 2.7925 | [2.7615, 2.8245] | -23.11 | 17.73% / 13.90% / 20.10% |
+| R1: `T1'-Treat` | `a0`, `v1` | 2.7643 | [2.7342, 2.7950] | -19.68 | 18.21% / 13.74% / 21.61% |
+| T2a: `T1'-Treat` | `a0`, `v2` | 2.7625 | [2.7320, 2.7938] | -19.73 | 18.62% / 14.01% / 27.95% |
+| **T2b-Ctrl** (2 h, no CRN) | `a0`, `v2` | 2.7600 | [2.7280, 2.7927] | -21.15 | 18.95% / 15.26% / 30.75% |
+| **T2b-Treat** (2 h, CRN) | `a0`, `v2` | **2.7245** | **[2.6930, 2.7560]** | **-17.30** | 18.99% / 14.62% / 29.17% |
+
+Key paired differences on the same 1,000 blocks (`paired_block_diff.py`):
+- `R4 (step5_pool + guard) − R3 (v5 + guard)`: **-0.1048 [-0.1483, -0.0620]** rank, **+8.45 [+4.97, +11.97]** pt/game (isolates lineage training gain).
+- `R1 (a0) − T1'-Treat (a60)`: -0.0010 [-0.0218, +0.0203] rank (risk adjustment does not transfer on Dev-1000).
+- `T2b-Treat (CRN) − T2b-Ctrl (no CRN)`: **-0.0355 [-0.0768, +0.0065]** rank (one training seed, inconclusive on rank), **+3.85 [+0.60, +7.05]** pt/game.
+- `T2b-Treat − v5 initial` (bundled): **-0.1830 [-0.2265, -0.1410]** rank, **+15.01 [+11.59, +18.44]** pt/game.
+
+Full notes, Phase 0 Q-regret / saturation / all-last diagnostics and `HakuZero-v7` redesign plan: [MAHJAX_RESEARCH_20261206.md](docs/MAHJAX_RESEARCH_20261206.md) · [December 5–6 machine-readable reports](colab_mahjax_v1/results/20261206/).
 
 ## December 4 (late): log diagnosis, call-shanten guard and pre-registered `T1'` on Dev-1000
 

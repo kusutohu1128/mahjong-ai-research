@@ -1,0 +1,98 @@
+{
+  "ok": true,
+  "requests": 177,
+  "matches": [
+    {
+      "ts": "2026-12-06T14:39:40+0900",
+      "seat": 0,
+      "scores": [
+        65500,
+        10600,
+        10200,
+        13700
+      ],
+      "rank": 1,
+      "decisions": 177,
+      "model_decisions": 159,
+      "fallbacks": 0,
+      "exceptions": 0,
+      "latency_ms_p50": 3.956,
+      "latency_ms_p99": 5.43,
+      "duration_sec": 39.1
+    }
+  ],
+  "server_errors": [],
+  "close": "",
+  "agent": {
+    "decisions": 177,
+    "model_decisions": 159,
+    "forced_decisions": 18,
+    "ron_then_call_stage2_queries": 0,
+    "fallback_count": 0,
+    "exceptions": 0,
+    "own_hand_tracker_mismatch": 0,
+    "target_tracker_mismatch": 0,
+    "drawn_tile_mismatch": 0,
+    "mjai_augment_mismatch": 0,
+    "events_fed": 1058,
+    "events_dedup_skipped": 0,
+    "pruned_by_riichienv": {},
+    "chosen_kind": {
+      "dahai": 130,
+      "ankan": 1,
+      "none": 27,
+      "reach": 3,
+      "tsumo": 2,
+      "chi": 6,
+      "pon": 6,
+      "ron": 2
+    },
+    "latency_ms": {
+      "p50": 3.956,
+      "p99": 5.43,
+      "max": 219.493,
+      "n": 177
+    },
+    "call_shanten_guard": {
+      "mode": "advance_normal_or_yakuhai",
+      "model_decisions": 160,
+      "argmax_changed": 4
+    }
+  },
+  "args": {
+    "mode": "validate",
+    "actor_params": "<WORKSPACE>/colab_mahjax_v1/t2b_treat_v6_guardv2_crn_2h/actor_params_Bplusplus_v2.pkl",
+    "aux_def_critic_params": "",
+    "call_shanten_guard": "advance_normal_or_yakuhai",
+    "risk_alpha": 0.0,
+    "games": null,
+    "seed": 55500000,
+    "opponent": "random",
+    "out_json": "<WORKSPACE>/colab_mahjax_v1/riichilab_validate_report.json",
+    "url": "",
+    "log_jsonl": "riichilab_ranked_matches.jsonl",
+    "open_timeout": 20.0
+  },
+  "provenance": {
+    "git": {
+      "git_commit": null,
+      "git_dirty": null
+    },
+    "script_sha256": "6f47df35e1ec4f81c24f8348a00919228fe384508506bae6269f0ff2efa72514",
+    "module_sha256s": {
+      "fast_mahjax.py": "5a3b754fd1d0b4b870343959c1f4f4ee534fba33af383f02fdc0a093846c7358",
+      "risk_decode.py": "2488b8cec58e3e492700558deeb832a74698067581bc91f8ee7b5a3868cf5edf",
+      "call_shanten.py": "4b1229426d2e62c3c6282dda550f8cc9645c519dcc2ced77ff985c567b611d89",
+      "phase3_v4_modules.py": "e99f21d9936f7cf581f7d467bc0583ea76b9666f82e3dd5b14f7312bc2c40d88",
+      "phase2d_arm_bplusplus_v2.py": "19d2cf235bf3a0962f44e17dc2be380534872b7fb93437cd8f144d42ca6ca5d7"
+    },
+    "actor_sha256": "3fc0d2d61a0e56947d1a8032a1d297aa631a9b636aec02827e3026453efc6a10",
+    "mahjax": {
+      "mahjax_version": "0.3.3",
+      "jax_version": "0.10.2",
+      "env_id": "red_4p",
+      "round_modes": null
+    },
+    "riichienv_version": "unknown"
+  }
+}

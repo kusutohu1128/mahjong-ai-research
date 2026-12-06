@@ -67,7 +67,7 @@ _CALL_ACTION_KIND = np.array([K_PON, K_PON, K_CHI_L, K_CHI_L, K_CHI_M, K_CHI_M, 
 assert tuple(int(a) for a in _CALL_ACTIONS) == (75, 76, 78, 79, 80, 81, 82, 83, 77), _CALL_ACTIONS
 assert int(Action.PASS) == 84 and int(Action.PASS) not in _CALL_ACTIONS.tolist()
 
-GUARD_MODES = ('off', 'advance_or_tenpai', 'strict_advance')
+GUARD_MODES = ('off', 'advance_or_tenpai', 'strict_advance', 'advance_normal_or_yakuhai')
 GUARD_NEG = -1e9
 
 
@@ -111,25 +111,39 @@ def call_shanten_table(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray, 
     return cur_sh.astype(jnp.int32), after_sh, legal
 
 
+def call_shanten_features_from_table(cur: jnp.ndarray, after: jnp.ndarray, legal: jnp.ndarray) -> jnp.ndarray:
+    """Compute the 8 v6 call-shanten glob features from a precomputed :func:`call_shanten_table` output."""
+    legal_f, after_f = legal[:N_FEATURE_KINDS], after[:N_FEATURE_KINDS]
+    return jnp.concatenate([legal_f & (after_f < cur), legal_f & (after_f <= 0)]).astype(jnp.float32)
+
+
 def call_shanten_features(state, shanten_cache) -> jnp.ndarray:
     """Unbatched (8,) float32: ``[adv_pon, adv_chi_l, adv_chi_m, adv_chi_r, ten_pon, ten_chi_l, ten_chi_m, ten_chi_r]``
     with ``adv_k = legal_k & (after_sh_k < cur_sh)`` and ``ten_k = legal_k & (after_sh_k <= 0)``."""
     cur, after, legal = call_shanten_table(state, shanten_cache)
-    legal, after = legal[:N_FEATURE_KINDS], after[:N_FEATURE_KINDS]
-    return jnp.concatenate([legal & (after < cur), legal & (after <= 0)]).astype(jnp.float32)
+    return call_shanten_features_from_table(cur, after, legal)
 
 
-def guard_blocked_from_table(cur, after, legal, mask, mode: str) -> jnp.ndarray:
+def guard_blocked_from_table(cur, after, legal, mask, mode: str,
+                             cur_normal=None, is_yakuhai_target=None) -> jnp.ndarray:
     """``call_guard_blocked`` from a precomputed ``call_shanten_table`` (any leading batch dims).
 
     ``cur`` (...,), ``after`` / ``legal`` (..., 5), ``mask`` (..., 87) -> (..., 87) bool. Lets a caller that needs
     several guard modes (e.g. trainer telemetry + the active guard) compute the shanten table only once.
     """
     assert mode in GUARD_MODES[1:], mode
-    cur = jnp.asarray(cur)[..., None]
-    keep = after < cur
-    if mode == 'advance_or_tenpai':
-        keep = keep | ((cur <= 0) & (after <= 0))
+    if mode == 'advance_normal_or_yakuhai':
+        assert cur_normal is not None and is_yakuhai_target is not None
+        cn = jnp.asarray(cur_normal)[..., None]
+        keep = (after < cn) | ((cn <= 0) & (after <= 0))
+        is_pon_kind = jnp.arange(N_CALL_KINDS) == K_PON
+        yaku_pon = is_pon_kind & jnp.asarray(is_yakuhai_target, bool)[..., None] & (after <= cn)
+        keep = keep | yaku_pon
+    else:
+        cur = jnp.asarray(cur)[..., None]
+        keep = after < cur
+        if mode == 'advance_or_tenpai':
+            keep = keep | ((cur <= 0) & (after <= 0))
     bad_kind = legal & ~keep & mask[..., Action.PASS, None]
     acts = jnp.asarray(_CALL_ACTIONS)
     return jnp.zeros(mask.shape, bool).at[..., acts].set(bad_kind[..., jnp.asarray(_CALL_ACTION_KIND)] & mask[..., acts])
@@ -138,14 +152,28 @@ def guard_blocked_from_table(cur, after, legal, mask, mode: str) -> jnp.ndarray:
 def call_guard_blocked(state, shanten_cache, mode: str) -> jnp.ndarray:
     """Unbatched (87,) bool: legal call actions the guard removes. Only at nodes where PASS is legal.
 
-    ``strict_advance``    : keep a call only if ``after_sh < cur_sh``.
-    ``advance_or_tenpai`` : additionally keep calls that stay tenpai from tenpai (``cur_sh <= 0 and after_sh <= 0``).
+    ``strict_advance``           : keep a call only if ``after_sh < cur_sh``.
+    ``advance_or_tenpai``        : additionally keep calls that stay tenpai from tenpai (``cur_sh <= 0 and after_sh <= 0``).
+    ``advance_normal_or_yakuhai``: compare ``after_sh`` against normal-form ``cur_normal`` (unblocks chiitoi-tie
+                                   calls) and additionally keep yakuhai PON with ``after_sh <= cur_normal``.
     OPEN_KAN uses the pre-rinshan shanten, so it is kept only if removing the triplet itself lowers shanten
     (``strict_advance``; practically never) or keeps tenpai (``advance_or_tenpai``).
     PASS is never blocked, so ``legal_action_mask & ~blocked`` never loses every legal action.
     """
     assert mode in GUARD_MODES[1:], mode
     cur, after, legal = call_shanten_table(state, shanten_cache)
+    if mode == 'advance_normal_or_yakuhai':
+        c_p = state.current_player.astype(jnp.int32)
+        hand = state.players.hand[c_p].astype(jnp.int32)
+        cur_n, _ = normal_shanten_and_discard_shanten(hand, shanten_cache)
+        rs = state.round_state
+        t = jnp.clip(_fold_red(rs.target.astype(jnp.int32)), -1, NUM_TILE_TYPES - 1)
+        seat_wind = 27 + rs.seat_wind[c_p].astype(jnp.int32)
+        prevalent = 27 + (rs.round.astype(jnp.int32) // 4) % 4
+        is_yaku = (t >= 31) | (t == seat_wind) | (t == prevalent)
+        return guard_blocked_from_table(
+            cur, after, legal, state.legal_action_mask, mode,
+            cur_normal=cur_n.astype(jnp.int32), is_yakuhai_target=is_yaku)
     return guard_blocked_from_table(cur, after, legal, state.legal_action_mask, mode)
 
 

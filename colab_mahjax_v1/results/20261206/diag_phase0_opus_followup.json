@@ -1,0 +1,270 @@
+{
+  "d0f": {
+    "elapsed_sec": 3.19,
+    "yakuhai_pair_pon": {
+      "mahjax": {
+        "opp": 8842,
+        "pon": 5312,
+        "opp_seen0": 7454,
+        "pon_seen0": 4768,
+        "pon_rate": 0.6008,
+        "pon_rate_seen0": 0.6397
+      },
+      "mortal": {
+        "opp": 25644,
+        "pon": 20697,
+        "opp_seen0": 23029,
+        "pon_seen0": 19375,
+        "pon_rate": 0.8071,
+        "pon_rate_seen0": 0.8413
+      }
+    },
+    "yaku_audit_a0": {
+      "mahjax": {
+        "kyoku": 42107,
+        "open_kyoku": 9099,
+        "open_rate": 0.2161,
+        "first_call": {
+          "total_calls": 9099,
+          "yaku_confirmed": {
+            "n": 7041,
+            "share": 0.7738,
+            "win_rate": 0.3214,
+            "dealin_rate": 0.1521,
+            "net_pts": -33.5
+          },
+          "yaku_plausible": {
+            "n": 1786,
+            "share": 0.1963,
+            "win_rate": 0.1691,
+            "dealin_rate": 0.1372,
+            "net_pts": -569.8
+          },
+          "yaku_dead_or_remote": {
+            "n": 272,
+            "share": 0.0299,
+            "win_rate": 0.0074,
+            "dealin_rate": 0.1066,
+            "net_pts": -1605.1
+          }
+        },
+        "all_calls": {
+          "total_calls": 12947,
+          "yaku_confirmed": {
+            "n": 10417,
+            "share": 0.8046,
+            "win_rate": 0.336,
+            "dealin_rate": 0.1538,
+            "net_pts": 25.0
+          },
+          "yaku_plausible": {
+            "n": 2166,
+            "share": 0.1673,
+            "win_rate": 0.175,
+            "dealin_rate": 0.1445,
+            "net_pts": -612.6
+          },
+          "yaku_dead_or_remote": {
+            "n": 364,
+            "share": 0.0281,
+            "win_rate": 0.0082,
+            "dealin_rate": 0.1181,
+            "net_pts": -1496.4
+          }
+        },
+        "open_end_states": {
+          "won": 2567,
+          "dealin": 1345,
+          "ryukyoku_tenpai_yaku": 481,
+          "ryukyoku_tenpai_noyaku": 182,
+          "ryukyoku_noten": 743,
+          "other_win": 3781,
+          "ryukyoku_tenpai_noyaku_share": 0.2745
+        }
+      },
+      "mortal": {
+        "kyoku": 126321,
+        "open_kyoku": 36856,
+        "open_rate": 0.2918,
+        "first_call": {
+          "total_calls": 36856,
+          "yaku_confirmed": {
+            "n": 26934,
+            "share": 0.7308,
+            "win_rate": 0.3707,
+            "dealin_rate": 0.1381,
+            "net_pts": 591.6
+          },
+          "yaku_plausible": {
+            "n": 8513,
+            "share": 0.231,
+            "win_rate": 0.2829,
+            "dealin_rate": 0.1358,
+            "net_pts": 413.8
+          },
+          "yaku_dead_or_remote": {
+            "n": 1409,
+            "share": 0.0382,
+            "win_rate": 0.2143,
+            "dealin_rate": 0.1214,
+            "net_pts": -243.4
+          }
+        },
+        "all_calls": {
+          "total_calls": 54375,
+          "yaku_confirmed": {
+            "n": 42711,
+            "share": 0.7855,
+            "win_rate": 0.3885,
+            "dealin_rate": 0.1425,
+            "net_pts": 756.4
+          },
+          "yaku_plausible": {
+            "n": 9917,
+            "share": 0.1824,
+            "win_rate": 0.2908,
+            "dealin_rate": 0.1357,
+            "net_pts": 461.7
+          },
+          "yaku_dead_or_remote": {
+            "n": 1747,
+            "share": 0.0321,
+            "win_rate": 0.2221,
+            "dealin_rate": 0.1202,
+            "net_pts": -182.8
+          }
+        },
+        "open_end_states": {
+          "won": 12694,
+          "dealin": 5046,
+          "ryukyoku_tenpai_yaku": 1995,
+          "ryukyoku_tenpai_noyaku": 511,
+          "ryukyoku_noten": 2065,
+          "other_win": 14545,
+          "ryukyoku_tenpai_noyaku_share": 0.2039
+        }
+      }
+    }
+  },
+  "replay_t2b_treat_400h": {
+    "elapsed_sec": 259.32,
+    "total_nodes": 59073,
+    "total_raw_regret": 41065.4,
+    "guard_v2_stats": {
+      "call_nodes": 12611,
+      "blocked_yakuhai_pon": 0,
+      "argmax_changed": 583
+    },
+    "buckets_1b": {
+      "Discard_closed_early(t<=5,sh>=2)": {
+        "n": 20012,
+        "disagree_rate": 0.5152,
+        "disagree_share": 0.5038,
+        "raw_regret": 22296.6,
+        "raw_share": 0.543,
+        "std_norm_share": 0.505,
+        "rng_norm_share": 0.4561,
+        "mean_raw_regret": 1.1142
+      },
+      "Discard_closed_1shanten": {
+        "n": 7707,
+        "disagree_rate": 0.3045,
+        "disagree_share": 0.1147,
+        "raw_regret": 4531.5,
+        "raw_share": 0.1103,
+        "std_norm_share": 0.0968,
+        "rng_norm_share": 0.0958,
+        "mean_raw_regret": 0.588
+      },
+      "Discard_vs_Riichi(non-tenpai)": {
+        "n": 7807,
+        "disagree_rate": 0.3257,
+        "disagree_share": 0.1243,
+        "raw_regret": 3985.5,
+        "raw_share": 0.0971,
+        "std_norm_share": 0.0861,
+        "rng_norm_share": 0.0821,
+        "mean_raw_regret": 0.5105
+      },
+      "Discard_closed_midlate(sh>=2)": {
+        "n": 4827,
+        "disagree_rate": 0.4305,
+        "disagree_share": 0.1015,
+        "raw_regret": 3614.2,
+        "raw_share": 0.088,
+        "std_norm_share": 0.086,
+        "rng_norm_share": 0.0793,
+        "mean_raw_regret": 0.7487
+      },
+      "Call_vs_Pass": {
+        "n": 12611,
+        "disagree_rate": 0.1045,
+        "disagree_share": 0.0644,
+        "raw_regret": 2910.2,
+        "raw_share": 0.0709,
+        "std_norm_share": 0.1481,
+        "rng_norm_share": 0.2107,
+        "mean_raw_regret": 0.2308
+      },
+      "Discard_open_hand": {
+        "n": 4036,
+        "disagree_rate": 0.3127,
+        "disagree_share": 0.0617,
+        "raw_regret": 2698.5,
+        "raw_share": 0.0657,
+        "std_norm_share": 0.0552,
+        "rng_norm_share": 0.0542,
+        "mean_raw_regret": 0.6686
+      },
+      "Riichi_node": {
+        "n": 1327,
+        "disagree_rate": 0.373,
+        "disagree_share": 0.0242,
+        "raw_regret": 828.1,
+        "raw_share": 0.0202,
+        "std_norm_share": 0.0182,
+        "rng_norm_share": 0.0171,
+        "mean_raw_regret": 0.624
+      },
+      "Discard_vs_Riichi(tenpai)": {
+        "n": 746,
+        "disagree_rate": 0.1488,
+        "disagree_share": 0.0054,
+        "raw_regret": 200.8,
+        "raw_share": 0.0049,
+        "std_norm_share": 0.0046,
+        "rng_norm_share": 0.0047,
+        "mean_raw_regret": 0.2692
+      }
+    },
+    "saturation_1e": {
+      "Discard(no-rii)": {
+        "n": 45135,
+        "sat_frac": 0.5317,
+        "sat_disagree_rate": 0.2704,
+        "nonsat_disagree_rate": 0.5753,
+        "sat_regret_share_within": 0.2845,
+        "sat_regret": 10618.8,
+        "nonsat_regret": 26708.3
+      },
+      "Call_vs_Pass": {
+        "n": 12611,
+        "sat_frac": 0.4281,
+        "sat_disagree_rate": 0.0159,
+        "nonsat_disagree_rate": 0.1708,
+        "sat_regret_share_within": 0.0328,
+        "sat_regret": 95.4,
+        "nonsat_regret": 2814.8
+      },
+      "Riichi_node": {
+        "n": 1327,
+        "sat_frac": 0.0731,
+        "sat_disagree_rate": 0.3505,
+        "nonsat_disagree_rate": 0.3748,
+        "sat_regret_share_within": 0.0533,
+        "sat_regret": 44.1,
+        "nonsat_regret": 784.0
+      }
+    }
+  }
+}
