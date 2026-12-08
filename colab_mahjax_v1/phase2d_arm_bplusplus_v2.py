@@ -61,12 +61,14 @@ from fast_mahjax import (  # noqa: E402
     FAST_GLOB_DIM_V4,
     FAST_GLOB_DIM_V5,
     FAST_GLOB_DIM_V6,
+    FAST_GLOB_DIM_V7,
     FAST_TILE_CHANNELS,
     FAST_TILE_CHANNELS_V2,
     FAST_TILE_CHANNELS_V3,
     FAST_TILE_CHANNELS_V4,
     FAST_TILE_CHANNELS_V5,
     FAST_TILE_CHANNELS_V6,
+    FAST_TILE_CHANNELS_V7,
     FAST_GLOB_DIM,
     FAST_GLOB_DIM_V2,
     GC_BAD_WAIT,
@@ -81,6 +83,7 @@ from fast_mahjax import (  # noqa: E402
     TC_DORA,
     TC_TARGET,
     RIVER_TOKENS,
+    apply_drop_greedy_ukeire,
     apply_sym18,
     apply_sym18_priv,
     fast_observe,
@@ -91,13 +94,21 @@ from fast_mahjax import (  # noqa: E402
     fast_observe_v4,
     fast_observe_v5,
     fast_observe_v6,
+    fast_observe_v6_with_cs,
+    fast_observe_v7,
+    fast_observe_v7_with_cs,
     init_single_with_context,
     load_shanten_cache_flat,
     rel_ids_for_tokens,
+    step_single,
     step_skip_forced,
     sym18_tok_tile_id,
 )
 from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
+from oracle_omniscient import (FAST_GLOB_DIM_ORACLE, FAST_TILE_CHANNELS_ORACLE, ORACLE_CRITIC_GLOB_DIM,  # noqa: E402
+                               ORACLE_CRITIC_TILE_CH, ORACLE_MARKER_KEY, ORACLE_OBS_VERSION, apply_sym18_oc_tf,
+                               assert_not_oracle_params, fast_observe_oracle_critic_extra, fast_observe_oracle_v7,
+                               fast_observe_oracle_v7_with_cs, is_oracle_actor_params)
 from call_shanten import GUARD_MODES, call_guard_blocked, call_shanten_table, guard_blocked_from_table  # noqa: E402
 from provenance_meta import (git_provenance, lineage_provenance, mahjax_provenance, module_sha256s,  # noqa: E402
                              sha256_file)
@@ -142,7 +153,12 @@ OBS_VERSIONS = {
     'v4': (fast_observe_v4, FAST_TILE_CHANNELS_V4, FAST_GLOB_DIM_V4),
     'v5': (fast_observe_v5, FAST_TILE_CHANNELS_V5, FAST_GLOB_DIM_V5),
     'v6': (fast_observe_v6, FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6),
+    'v7': (fast_observe_v7, FAST_TILE_CHANNELS_V7, FAST_GLOB_DIM_V7),
+    # OMNISCIENT cheat experiment (oracle_omniscient.py): v7 prefix + opponents' hands / wall order / ura-dora.
+    # Opt-in only (--obs-version v7_oracle with --use-v7-actor / --use-v4-actor); checkpoints carry ORACLE_MARKER_KEY.
+    ORACLE_OBS_VERSION: (fast_observe_oracle_v7, FAST_TILE_CHANNELS_ORACLE, FAST_GLOB_DIM_ORACLE),
 }
+GLOB_V5_PLUS_OBS = ('v5', 'v6', 'v7', ORACLE_OBS_VERSION)  # versions whose glob carries the v5 GC_* dims
 OBS_DIMS = {k: (tc, gd) for k, (_, tc, gd) in OBS_VERSIONS.items()}
 OBS_BY_DIMS = {v: k for k, v in OBS_DIMS.items()}
 DEFAULT_OBS_VERSION = 'v4'
@@ -159,7 +175,9 @@ def is_attn_params(params) -> bool:
 
 
 def attn_obs_dims_of(params):
-    """(tile_channels, glob_dim) of an attention checkpoint (stem input = 3 * (tile_ch + attn_out))."""
+    """(tile_channels, glob_dim) of an attention / v7 transformer checkpoint."""
+    if isinstance(params, dict) and 'v7_blocks' in params and 'target_proj' in params:
+        return int(params['river_attn']['q']['w'].shape[0]), int(params['glob_in']['w'].shape[0])
     out = int(params['river_attn']['o']['w'].shape[1])
     return int(params['stem']['w'].shape[0]) // 3 - out, int(params['glob_in']['w'].shape[0])
 
@@ -316,45 +334,90 @@ def aux_hand_apply_v2(p, x):
 # Observation bundle + policy adapters
 # ======================================================================================
 def bundle_glob_dim(*glob_dims) -> int:
-    """Static glob width of the obs bundle serving actors with these glob dims: v5 (60) unless one needs v6 (68)."""
-    return FAST_GLOB_DIM_V6 if max(glob_dims, default=0) > FAST_GLOB_DIM_V5 else FAST_GLOB_DIM_V5
+    """Static glob width of the obs bundle serving actors with these glob dims: v5 (60) / v6 (68) / v7 (76) /
+    v7_oracle (102, ONLY when an oracle actor is among them)."""
+    m = max(glob_dims, default=0)
+    if m > FAST_GLOB_DIM_V7:
+        return FAST_GLOB_DIM_ORACLE
+    if m > FAST_GLOB_DIM_V6:
+        return FAST_GLOB_DIM_V7
+    return FAST_GLOB_DIM_V6 if m > FAST_GLOB_DIM_V5 else FAST_GLOB_DIM_V5
 
 
 def actor_glob_dim(params) -> int:
-    """glob_feat width an actor checkpoint consumes (attention or MLP actor)."""
+    """glob_feat width an actor checkpoint consumes (attention, v7 transformer, or MLP actor)."""
     return attn_obs_dims_of(params)[1] if is_attn_params(params) else obs_dims_of(params)[1]
 
 
 def obs_bundle(state, sc, glob_dim: int = FAST_GLOB_DIM_V5):
-    """(tf v5 (34,42), gf v5 (60,), tok_feat (96,31), tok_tile_id (96,), tok_valid (96,)) -- all public.
-    v1/v2/v3/v4 actors read prefixes of (tf, gf); bit-identical to their own obs. ``glob_dim`` (static) =
-    FAST_GLOB_DIM_V6 returns the v6 glob (68,) instead, whose first 60 dims are bit-identical to v5."""
-    assert glob_dim in (FAST_GLOB_DIM_V5, FAST_GLOB_DIM_V6), glob_dim
-    tf, gf = (fast_observe_v6 if glob_dim == FAST_GLOB_DIM_V6 else fast_observe_v5)(state, sc)
+    """(tf, gf, tok_feat, tok_tile_id, tok_valid) -- all public for v5..v7 widths; prefixes stay bit-identical across
+    v1..v7. ``glob_dim == FAST_GLOB_DIM_ORACLE`` returns the HIDDEN-INFORMATION v7_oracle bundle (its v7 prefix is
+    bit-identical, so fair actors sharing the bundle still see only public features through their prefix slice)."""
+    assert glob_dim in (FAST_GLOB_DIM_V5, FAST_GLOB_DIM_V6, FAST_GLOB_DIM_V7, FAST_GLOB_DIM_ORACLE), glob_dim
+    if glob_dim == FAST_GLOB_DIM_ORACLE:
+        tf, gf = fast_observe_oracle_v7(state, sc)
+    elif glob_dim == FAST_GLOB_DIM_V7:
+        tf, gf = fast_observe_v7(state, sc)
+    elif glob_dim == FAST_GLOB_DIM_V6:
+        tf, gf = fast_observe_v6(state, sc)
+    else:
+        tf, gf = fast_observe_v5(state, sc)
     tok, tid, tv = fast_observe_river_tokens(state)
     return tf, gf, tok, tid, tv
 
 
-def policy_fn_for(params):
+def obs_bundle_with_cs(state, sc, glob_dim: int = FAST_GLOB_DIM_V5):
+    """-> (obs_bundle(state, sc, glob_dim), cs). ``cs`` = the ``call_shanten.call_shanten_table`` output
+    ``(cur_sh, after_sh, legal)`` the v6 / v7 / v7_oracle observation already computed for its call-shanten glob dims
+    (bit-identical to calling ``call_shanten_table`` again; it reads only the own concealed hand, the public target
+    and the legal mask), or ``None`` for the v5 bundle (which does not compute it). Lets the trainer's call-shanten
+    guard / non-advancing-call telemetry reuse the table instead of recomputing it every step."""
+    assert glob_dim in (FAST_GLOB_DIM_V5, FAST_GLOB_DIM_V6, FAST_GLOB_DIM_V7, FAST_GLOB_DIM_ORACLE), glob_dim
+    if glob_dim == FAST_GLOB_DIM_V5:
+        return obs_bundle(state, sc, glob_dim), None
+    if glob_dim == FAST_GLOB_DIM_ORACLE:
+        tf, gf, cs = fast_observe_oracle_v7_with_cs(state, sc)
+    elif glob_dim == FAST_GLOB_DIM_V7:
+        tf, gf, cs = fast_observe_v7_with_cs(state, sc)
+    else:
+        tf, gf, cs = fast_observe_v6_with_cs(state, sc)
+    tok, tid, tv = fast_observe_river_tokens(state)
+    return (tf, gf, tok, tid, tv), cs
+
+
+def policy_fn_for(params, allow_oracle: bool = False):
     """-> (fn(params, o) -> (logits, v, h), description). o = obs_bundle output (batched).
-    Non-attention checkpoints (v1/v2/v3) get PREFIX slices of the v4 features (bit-identical to their own obs)."""
+    Non-attention checkpoints (v1/v2/v3) get PREFIX slices of the v4+ features (bit-identical to their own obs).
+    Omniscient (v7_oracle) checkpoints raise OracleCheckpointError unless ``allow_oracle`` (oracle runs only)."""
+    if not allow_oracle:
+        assert_not_oracle_params(params, 'policy_fn_for')
+    drop_uk = isinstance(params, dict) and ('drop_greedy_ukeire_marker' in params)
+    _tf = apply_drop_greedy_ukeire if drop_uk else (lambda t: t)
+    d_tag = '+dropuk' if drop_uk else ''
     if is_attn_params(params):
         n_tc, n_gd = attn_obs_dims_of(params)
+        from phase4_v7_modules import actor_apply_v7, infer_arch_v7, is_v7_actor_params
+        if is_v7_actor_params(params):
+            fn = lambda p, o: actor_apply_v7(p, _tf(o[0][..., :n_tc]), o[1][..., :n_gd], o[2], o[3], o[4], compute_dtype=jnp.float32)  # noqa: E731
+            arch = infer_arch_v7(params)
+            o_tag = '-ORACLE' if is_oracle_actor_params(params) else ''
+            return fn, (f'v7-{arch["obs_version"]}{d_tag}{o_tag} d{arch["d_model"]}x{arch["n_blocks"]} ffn{arch["ffn_dim"]} '
+                        f'h{arch["hidden"]} H{arch["attn_heads"]}x{arch["attn_dk"]} {count_params(params):,}p')
         from phase3_v4_modules import actor_apply_v4, is_v4_actor_params
         if is_v4_actor_params(params):
-            fn = lambda p, o: actor_apply_v4(p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
+            fn = lambda p, o: actor_apply_v4(p, _tf(o[0][..., :n_tc]), o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
             tag = 'attn-v6-moe' if 'moe_router' in params else 'attn-v4'
         else:
-            fn = lambda p, o: actor_apply_v2(p, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
+            fn = lambda p, o: actor_apply_v2(p, _tf(o[0][..., :n_tc]), o[1][..., :n_gd], o[2], o[3], o[4])  # noqa: E731
             tag = 'attn'
         arch = infer_arch_v2(params)
-        return fn, (f'{tag}-{arch["obs_version"]} d{arch["d_model"]}x{arch["n_blocks"]} h{arch["hidden"]} '
+        return fn, (f'{tag}-{arch["obs_version"]}{d_tag} d{arch["d_model"]}x{arch["n_blocks"]} h{arch["hidden"]} '
                     f'H{arch["attn_heads"]}x{arch["attn_dk"]} {count_params(params):,}p')
     dims = obs_dims_of(params)
     assert dims in OBS_BY_DIMS, f'unexpected checkpoint obs dims {dims}'
     n_tc, n_gd = dims
-    fn = lambda p, o: actor_apply(p, o[0][..., :n_tc], o[1][..., :n_gd])  # noqa: E731
-    return fn, OBS_BY_DIMS[dims]
+    fn = lambda p, o: actor_apply(p, _tf(o[0][..., :n_tc]), o[1][..., :n_gd])  # noqa: E731
+    return fn, OBS_BY_DIMS[dims] + d_tag
 
 
 # ======================================================================================
@@ -377,25 +440,38 @@ def build(args):
     use_bucket = not args.disable_bucket_adv_norm
     use_bucket_floor = bool(getattr(args, 'bucket_sd_floor_global', False))
     use_v4_actor = bool(getattr(args, 'use_v4_actor', False))
+    use_v7_actor = bool(getattr(args, 'use_v7_actor', False))
+    assert not (use_v4_actor and use_v7_actor), 'pick either --use-v4-actor or --use-v7-actor'
+    drop_greedy_ukeire = bool(getattr(args, 'drop_greedy_ukeire', False))
+    v7_dtype_str = str(getattr(args, 'v7_compute_dtype', 'bf16'))
+    v7_dtype = {'bf16': jnp.bfloat16, 'f16': jnp.float16, 'f32': jnp.float32}[v7_dtype_str]
+    z_loss_coef = float(getattr(args, 'z_loss_coef', 0.0))
+    aux_outcome_coef = float(getattr(args, 'aux_outcome_coef', 0.0))
+    use_aux_outcome = use_v7_actor and (aux_outcome_coef > 0.0)
     use_tile_critic = bool(getattr(args, 'use_tile_critic', False))
+    # Omniscient ASYMMETRIC critic: the training-only critic also reads the v7_oracle extra channels (oc_tf (34, 23),
+    # oc_gf (26,)) of the TRUE state; the actor input / params are untouched (public obs, no oracle marker).
+    use_oc = bool(getattr(args, 'use_omniscient_critic', False))
+    if use_oc:
+        assert args.obs_version != ORACLE_OBS_VERSION, '--use-omniscient-critic is for fair (public) actors only'
     def_anchor_frac = float(getattr(args, 'def_anchor_frac', 0.0))
     use_def_anchor = B_opp > 0 and def_anchor_frac > 0.0
     self_def_frac = float(getattr(args, 'self_def_frac', 0.0))
     self_def_alpha = float(getattr(args, 'self_def_alpha', 80.0))
-    use_self_def = use_v4_actor and B_opp > 0 and self_def_frac > 0.0
+    use_self_def = (use_v4_actor or use_v7_actor) and B_opp > 0 and self_def_frac > 0.0
     use_anchor = args.anchor_fn is not None and B_opp > 0 and args.anchor_frac > 0.0
     self_sel_riichi_frac = float(getattr(args, 'self_sel_riichi_frac', 0.0))
-    use_self_sel_riichi = (args.obs_version in ('v5', 'v6')) and B_opp > 0 and self_sel_riichi_frac > 0.0
+    use_self_sel_riichi = (args.obs_version in GLOB_V5_PLUS_OBS) and B_opp > 0 and self_sel_riichi_frac > 0.0
     self_yaku_call_frac = float(getattr(args, 'self_yaku_call_frac', 0.0))
     self_yaku_call_boost = float(getattr(args, 'self_yaku_call_boost', 2.0))
     self_yaku_call_min_dora = float(getattr(args, 'self_yaku_call_min_dora', 0.0))
-    use_self_yaku_call = (args.obs_version in ('v5', 'v6')) and B_opp > 0 and self_yaku_call_frac > 0.0
+    use_self_yaku_call = (args.obs_version in GLOB_V5_PLUS_OBS) and B_opp > 0 and self_yaku_call_frac > 0.0
     use_any_anc_mode = use_anchor or use_def_anchor or use_self_def or use_self_sel_riichi or use_self_yaku_call
     fix_boundary_ood = bool(getattr(args, 'fix_boundary_ood', False))
     force_yaku_call_frac = float(getattr(args, 'force_yaku_call_frac', 0.0))
     use_force_yaku_call = B_self > 0 and force_yaku_call_frac > 0.0
     if use_force_yaku_call:
-        assert args.obs_version in ('v5', 'v6'), '--force-yaku-call-frac requires --obs-version v5/v6 (GC_CALL_CONFIRMS_YAKU)'
+        assert args.obs_version in GLOB_V5_PLUS_OBS, '--force-yaku-call-frac requires --obs-version v5/v6/v7 (GC_CALL_CONFIRMS_YAKU)'
     from mahjax.common.action import Action
     _call_mask_87 = jnp.zeros((NUM_ACTIONS,), dtype=bool).at[int(Action.PON):int(Action.CHI_R_RED) + 1].set(True)
     # anc 5 yaku-call boost: PON / CHI only (an open kan never confirms a new yaku and costs a tile of shape)
@@ -407,14 +483,21 @@ def build(args):
     guard_mode = str(getattr(args, 'train_call_shanten_guard', 'off'))
     assert guard_mode in GUARD_MODES, guard_mode
     cs_table_v = jax.vmap(call_shanten_table, in_axes=(0, None))
+    # Perf #3 (default ON, bit-identical): reuse the call_shanten_table the v6 / v7 / v7_oracle obs already computed
+    dedup_cs = not bool(getattr(args, 'disable_cs_dedup', False))
+    # Perf #2 (opt-in): play forced one-legal-action nodes as ordinary scan steps (GAE pass-through, w = 0)
+    no_skip_forced = bool(getattr(args, 'no_skip_forced', False))
+    # Perf #1 (opt-in): PPO minibatches gather only w > 0 (learner, GAE-kept) rows into a smaller static capacity
+    use_compact = bool(getattr(args, 'compact_update', False))
 
-    def call_guard_masks(st, sc):
+    def call_guard_masks(st, sc, cs=None):
         """-> (eff_mask (B, 87), nonadv (B, 87)). ``nonadv`` = legal calls that neither lower the normal-form
         shanten nor keep tenpai ('advance_or_tenpai' blocked set on the RAW mask, telemetry); ``eff_mask`` = the
         raw legal mask minus the active --train-call-shanten-guard set (== raw mask when 'off'). PASS is never
-        removed, so a node never loses all legal actions."""
+        removed, so a node never loses all legal actions. ``cs`` = an already computed batched call_shanten_table of
+        ``st`` (obs_bundle_with_cs), else it is computed here."""
         m = st.legal_action_mask
-        cur, after, legal = cs_table_v(st, sc)
+        cur, after, legal = cs_table_v(st, sc) if cs is None else cs
         nonadv = guard_blocked_from_table(cur, after, legal, m, 'advance_or_tenpai')
         if guard_mode == 'off':
             return m, nonadv
@@ -426,38 +509,76 @@ def build(args):
             blocked = guard_blocked_from_table(cur, after, legal, m, guard_mode)
         return m & ~blocked, nonadv
 
-    def guarded_mask(st, sc):
+    def guarded_mask(st, sc, cs=None):
         if guard_mode == 'off':
             return st.legal_action_mask
-        return call_guard_masks(st, sc)[0]
+        return call_guard_masks(st, sc, cs)[0]
     _a_riichi = int(Action.RIICHI)
     anchor_fn = args.anchor_fn
     n_tc, n_gd = OBS_DIMS[args.obs_version]
     gamma, lam = args.gamma_single, args.gae_lambda
 
+    def _prep_learner_tf(tf):
+        return apply_drop_greedy_ukeire(tf) if drop_greedy_ukeire else tf
+
     def our_apply(ap, o):
+        tf_in = _prep_learner_tf(o[0][..., :n_tc])
+        if use_v7_actor:
+            from phase4_v7_modules import actor_apply_v7
+            return actor_apply_v7(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4], compute_dtype=v7_dtype)
         if use_v4_actor:
-            return actor_apply_v4(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
-        return actor_apply_v2(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+            return actor_apply_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
+        return actor_apply_v2(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
 
     def our_trunk_full(ap, o):
-        if use_v4_actor:
-            lg, vpub, h, x, zt, zd = actor_trunk_v4(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+        tf_in = _prep_learner_tf(o[0][..., :n_tc])
+        if use_v7_actor:
+            from phase4_v7_modules import actor_trunk_v7
+            lg, vpub, h, x, zt, zd, _ = actor_trunk_v7(
+                ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4], compute_dtype=v7_dtype)
             return lg, vpub, h, x, zt, zd
-        lg, vpub, h, x = actor_trunk_v2(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+        if use_v4_actor:
+            lg, vpub, h, x, zt, zd = actor_trunk_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
+            return lg, vpub, h, x, zt, zd
+        lg, vpub, h, x = actor_trunk_v2(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
         return lg, vpub, h, x, None, None
 
-    def eval_critic(cp, h, x, sp):
+    def eval_critic(cp, h, x, sp, oc_tf=None, oc_gf=None):
+        # stop_gradient: the critic (and with --use-omniscient-critic its oracle inputs) never shapes the actor trunk
+        h = jax.lax.stop_gradient(h)
+        x = None if x is None else jax.lax.stop_gradient(x)
         if use_tile_critic:
-            return tile_critic_apply(cp, h, x, sp)
-        return critic_apply(cp, h, sp)
+            return tile_critic_apply(cp, h, x, sp, oc_tf, oc_gf)
+        return critic_apply(cp, h, sp, oc_tf, oc_gf)
+
+    def oc_obs(st, seat=None):
+        """(oc_tf (B,34,23), oc_gf (B,26)) f32 of the TRUE batched state ``st`` from the perspective of ``seat``
+        (static int; None = each env's current_player), or (None, None) when --use-omniscient-critic is off."""
+        if not use_oc:
+            return None, None
+        return jax.vmap(lambda s_: fast_observe_oracle_critic_extra(s_, None, seat))(st)
 
     env_half = mahjax.make('red_4p', round_mode='half', order_points=[0, 0, 0, 0])
     env_single = mahjax.make('red_4p', round_mode='single', order_points=[0, 0, 0, 0])
-    step_train = jax.vmap(functools.partial(step_skip_forced, env_single))
-    step_half = jax.vmap(functools.partial(step_skip_forced, env_half))
-    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)),
-                     in_axes=(0, None))
+    _step_fn = step_single if no_skip_forced else step_skip_forced
+    step_train = jax.vmap(functools.partial(_step_fn, env_single))
+    step_half = jax.vmap(functools.partial(_step_fn, env_half))
+    _bundle_gd = getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)
+    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=_bundle_gd), in_axes=(0, None))
+    _obs_cs_v = jax.vmap(functools.partial(obs_bundle_with_cs, glob_dim=_bundle_gd), in_axes=(0, None))
+
+    def obs_cs_v(st, sc):
+        """-> (batched obs bundle, batched call_shanten_table or None); None when dedup is off or the bundle is v5."""
+        if dedup_cs:
+            return _obs_cs_v(st, sc)
+        return obs_v(st, sc), None
+
+    def forced_node(st):
+        """(B,) bool: --no-skip-forced pass-through node = live node with exactly one RAW legal action (the guard never
+        changes such a node: it only removes calls where PASS is also legal). All False in the legacy mode."""
+        if not no_skip_forced:
+            return jnp.zeros(st.terminated.shape, bool)
+        return (~st.terminated) & (st.legal_action_mask.sum(-1) == 1)
     priv_v = jax.vmap(fast_observe_privileged)
     ctx_v = jax.vmap(ctx_of)
     grp_value_v = jax.vmap(grp_value, in_axes=(None, 0))
@@ -536,8 +657,9 @@ def build(args):
             st = sd['st']
             ek, k_step, k_rst = jax.random.split(ek, 3)
             pk, k_act = jax.random.split(pk)
-            lg, _, _ = our_apply(actor_p, obs_v(st, sc))
-            a = jax.random.categorical(k_act, masked_logits(lg, guarded_mask(st, sc)))
+            o_s, cs_s = obs_cs_v(st, sc) if guard_mode != 'off' else (obs_v(st, sc), None)
+            lg, _, _ = our_apply(actor_p, o_s)
+            a = jax.random.categorical(k_act, masked_logits(lg, guarded_mask(st, sc, cs_s)))
             st_n, _ = step_half(st, a, jax.random.split(k_step, Bs))
             done = st_n.terminated
             newk = kyoku_changed(st, st_n) & (sd['nslot'] < MAX_SLOTS)
@@ -607,17 +729,24 @@ def build(args):
         sst = (w * jnp.square(r_true - mu)).sum()
         return 1.0 - sse / jnp.maximum(sst, 1e-8), w.sum()
 
+    def oc_all_seats(st):
+        """[(oc_tf, oc_gf) of seat p for p in 0..3] for the bootstrap values. Computed on the TRUE state with an
+        explicit perspective seat, NOT on observe_as(st, p): observe_as swaps legal_action_mask, which would move the
+        oracle next-drawer / draw-order channels (they read the acting seat's mask)."""
+        return [oc_obs(st, p) for p in range(NP)]
+
     def values_all_seats(ap, cp, st, sc):
         if fix_boundary_ood:
             p_end = st.current_player.astype(jnp.int32)
             _, _, h, x, _, _ = our_trunk_full(ap, obs_v(st, sc))
-            v_end = eval_critic(cp, h, x, priv_v(st))
+            v_end = eval_critic(cp, h, x, priv_v(st), *oc_obs(st))
             return jax.nn.one_hot(p_end, NP, dtype=F32) * v_end[:, None]
         vs = []
+        oc_seats = oc_all_seats(st)
         for p in range(NP):
             stp = jax.vmap(observe_as, in_axes=(0, None))(st, p)
             _, _, h, x, _, _ = our_trunk_full(ap, obs_v(stp, sc))
-            vs.append(eval_critic(cp, h, x, priv_v(stp)))
+            vs.append(eval_critic(cp, h, x, priv_v(stp), *oc_seats[p]))
         return jnp.stack(vs, axis=1)
 
     def _anc_codes(u, mask_opp):
@@ -670,10 +799,11 @@ def build(args):
             st, ctxb, lseat, anc, uses, ek, pk = c
             ek, k_step, k_seat, k_anc = jax.random.split(ek, 4)
             pk, k_act, k_opp, k_an = jax.random.split(pk, 4)
-            o = obs_v(st, sc)
+            o, cs_o = obs_cs_v(st, sc)
             # every seat (learner, PFSP snapshot, anchors) acts on the guarded mask; it is also what traj stores, so
             # PPO's log-softmax / entropy are taken over exactly the action set the behaviour policy sampled from
-            mask, nonadv_m = call_guard_masks(st, sc)
+            mask, nonadv_m = call_guard_masks(st, sc, cs_o)
+            skip = forced_node(st)
             guard_cut = (mask != st.legal_action_mask).any(-1)
             cpl = st.current_player.astype(jnp.int32)
             lg, _, h, x, _, _ = our_trunk_full(ap, o)
@@ -682,7 +812,7 @@ def build(args):
             # Telemetry & optional forced yaku-call exploration (in B_self only, GAE-cut at step t0)
             call_m = mask & _call_mask_87[None, :]
             can_call = (~st.terminated) & mask[:, _a_pass] & call_m.any(-1)
-            yaku_ok = can_call & (o[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) if args.obs_version in ('v5', 'v6') else jnp.zeros((B,), bool)
+            yaku_ok = can_call & (o[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) if args.obs_version in GLOB_V5_PLUS_OBS else jnp.zeros((B,), bool)
             vol_yaku_call = yaku_ok & (a != _a_pass)
             forced = jnp.zeros((B,), bool)
             if use_force_yaku_call:
@@ -734,19 +864,39 @@ def build(args):
                 a = a.at[B_self:].set(jnp.where(is_l, a[B_self:], a_o))
                 learner = learner.at[B_self:].set(is_l)
             logp = jnp.take_along_axis(jax.nn.log_softmax(ml, -1), a[:, None], 1)[:, 0]
+            # learner DECISIONS: forced (--no-skip-forced) pass-through nodes are no decisions (w = 0, no telemetry);
+            # ``learner`` itself keeps meaning "learner's seat" (anc-5 seat telemetry below)
+            lrn_dec = learner & ~skip
             # call telemetry on the RAW legal mask: chosen chi / pon / open kan, and whether it was non-advancing
             is_call_a = (~st.terminated) & (a >= int(Action.PON)) & (a <= int(Action.CHI_R_RED))
             nonadv_a = is_call_a & jnp.take_along_axis(nonadv_m, a[:, None], 1)[:, 0]
             anc5_seat = (anc == 5) & ~learner
             sp = priv_v(st)
+            oc_tf, oc_gf = oc_obs(st)  # (None, None) unless --use-omniscient-critic
             tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok': o[2].astype(F16), 'tid': o[3].astype(jnp.int8),
                   'tv': o[4] > 0.5, 'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
-                  'val': eval_critic(cp, h, x, sp), 'lrn': learner, 'forced': forced}
+                  'val': eval_critic(cp, h, x, sp, oc_tf, oc_gf), 'lrn': lrn_dec, 'forced': forced}
+            if use_oc:  # same storage as tf (f16; every oc_tf value is a short dyadic -> exact) / gf (f32)
+                tr['oc_tf'], tr['oc_gf'] = oc_tf.astype(F16), oc_gf.astype(F32)
+            if no_skip_forced:
+                tr['skip'] = skip
             st_n, _ = step_train(st, a, jax.random.split(k_step, B))
             done = st_n.terminated
             r4 = phi_after_v(gtp, st_n) - grp_value_v(gtp, ctxb)
             tr['r4'] = jnp.where(done[:, None], r4, 0.0).astype(F32)
             tr['done'] = done
+            if use_aux_outcome:
+                dscore4 = st_n.round_state.score.astype(F32) - ctxb[:, :4].astype(F32)
+                has_won4 = st_n.players.has_won.astype(bool)
+                settlement4 = dscore4 + 10.0 * st_n.players.riichi.astype(F32)
+                any_safe_nonw = jnp.any((settlement4 >= 0.0) & (~has_won4), axis=-1, keepdims=True)
+                dealin4 = has_won4.any(-1, keepdims=True) & (~has_won4) & (settlement4 < 0.0) & any_safe_nonw
+                out4 = jnp.stack([
+                    has_won4.astype(F32),
+                    dealin4.astype(F32),
+                    jnp.clip(dscore4 / 80.0, -4.0, 4.0),
+                ], axis=-1)
+                tr['out4'] = jnp.where(done[:, None, None], out4, 0.0)
             is_any_anc = anc > 0
             pv = done & opp_env & ~opp_live & ~is_any_anc
             tr['opp_r'] = jnp.where(pv, r4[ar, lseat], 0.0).astype(F32)
@@ -754,10 +904,10 @@ def build(args):
             av = done & is_any_anc
             tr['anc_r'] = jnp.where(av, r4[ar, lseat], 0.0).astype(F32)
             tr['anc_done'] = av
-            tr['anc_dec'] = is_any_anc & learner
-            tr['yaku_opps'] = yaku_ok & learner
-            tr['yaku_vol_calls'] = vol_yaku_call & learner
-            tr['lrn_call'], tr['lrn_nonadv'] = is_call_a & learner, nonadv_a & learner
+            tr['anc_dec'] = is_any_anc & lrn_dec
+            tr['yaku_opps'] = yaku_ok & lrn_dec
+            tr['yaku_vol_calls'] = vol_yaku_call & lrn_dec
+            tr['lrn_call'], tr['lrn_nonadv'] = is_call_a & lrn_dec, nonadv_a & lrn_dec
             tr['anc5_call'], tr['anc5_nonadv'] = is_call_a & anc5_seat, nonadv_a & anc5_seat
             tr['guard_cut'] = guard_cut & ~st.terminated
             tr['guard_empty'] = st.legal_action_mask.any(-1) & ~mask.any(-1)
@@ -794,6 +944,8 @@ def build(args):
                  'anc5_calls': n_ac, 'anc5_nonadv_calls': n_an, 'anc5_nonadv_call_rate': n_an / jnp.maximum(n_ac, 1.0),
                  'guard_cut_nodes': traj['guard_cut'].astype(F32).sum(),
                  'guard_empty_rows': traj['guard_empty'].astype(F32).sum()}
+        if no_skip_forced:
+            stats['skip_frac'] = traj['skip'].astype(F32).mean()
         for k in ('opp_r', 'opp_done', 'anc_r', 'anc_done', 'anc_dec', 'late_rst', 'yaku_opps', 'yaku_vol_calls',
                   'lrn_call', 'lrn_nonadv', 'anc5_call', 'anc5_nonadv', 'guard_cut', 'guard_empty'):
             del traj[k]
@@ -801,6 +953,10 @@ def build(args):
 
     def per_player_gae(traj, v4_last):
         forced_t = traj['forced'] if 'forced' in traj else jnp.zeros_like(traj['done'])
+        # --no-skip-forced pass-through nodes: the step's reward / done still flow into the carry (exactly as when
+        # step_skip_forced folded the node into the previous transition), but the acting seat's carry is untouched
+        # (no extra discount, no bootstrap from the forced node's value) and the row gets keep = False (w = 0).
+        skip_t = traj['skip'] if 'skip' in traj else jnp.zeros_like(traj['done'])
         if fix_boundary_ood and 'end_cp' in traj:
             vnext_init = jax.nn.one_hot(traj['end_cp'], NP, dtype=jnp.bool_)
         else:
@@ -808,15 +964,15 @@ def build(args):
 
         def body(c, inp):
             nv4, ar4, g4, vnext = c
-            r4, v, d, p, frc = inp
+            r4, v, d, p, frc, skp = inp
             nt = (1.0 - d.astype(F32))[:, None]
             nv4, g4 = nv4 * nt, g4 * nt
             ar4 = ar4 * nt + r4
             vnext = jnp.where(d[:, None], True, vnext)
             oh = jax.nn.one_hot(p, NP, dtype=F32)
-            sel = oh > 0.5
-            has_valid = jnp.any(vnext & sel, axis=-1)
-            keep = has_valid & (~frc)
+            has_valid = jnp.any(vnext & (oh > 0.5), axis=-1)
+            sel = (oh > 0.5) & (~skp)[:, None]
+            keep = has_valid & (~frc) & (~skp)
             delta = (ar4 * oh).sum(-1) + gamma * (nv4 * oh).sum(-1) - v
             ng_raw = delta + gamma * lam * (g4 * oh).sum(-1)
             ng = jnp.where(keep, ng_raw, jnp.zeros_like(ng_raw))
@@ -825,7 +981,7 @@ def build(args):
 
         init = (v4_last.astype(F32), jnp.zeros((B, NP), F32), jnp.zeros((B, NP), F32), vnext_init)
         _, (adv, keep_mask) = jax.lax.scan(
-            body, init, (traj['r4'], traj['val'].astype(F32), traj['done'], traj['cp'], forced_t), reverse=True)
+            body, init, (traj['r4'], traj['val'].astype(F32), traj['done'], traj['cp'], forced_t, skip_t), reverse=True)
         return adv, adv + traj['val'].astype(F32), keep_mask
 
     use_adaptive_kl = float(getattr(args, 'adaptive_kl_target', 0.0)) > 0.0
@@ -841,18 +997,36 @@ def build(args):
     sym_v = jax.vmap(apply_sym18)
     sym_priv_v = jax.vmap(apply_sym18_priv)
     sym_tid_v = jax.vmap(sym18_tok_tile_id)
+    sym_oc_v = jax.vmap(apply_sym18_oc_tf)
     use_aux_def = args.aux_def_coef > 0.0
     use_aux_hand = args.aux_hand_coef > 0.0
 
     Ntot = T * B
     mbs = args.minibatch_size
     n_mb = Ntot // mbs
+    # --compact-update: static minibatch capacity for the compacted (w > 0 only) rows; an update whose active rows do
+    # not fit (ceil(n_active / n_mb) > mbs_c) falls back to capacity mbs (always fits) -> at most 2 compilations.
+    mbs_c = min(mbs, max(8, int(math.ceil(mbs * float(getattr(args, 'compact_mb_frac', 0.75)) / 8.0)) * 8))
 
     @jax.jit
     def _prep_update(traj, v4_last, key):
         adv, ret, keep_mask = per_player_gae(traj, v4_last)
-        keep = ('tf', 'gf', 'tok', 'tid', 'tv', 'mask', 'a', 'logp', 'sp')
+        keep = ('tf', 'gf', 'tok', 'tid', 'tv', 'mask', 'a', 'logp', 'sp') + (('oc_tf', 'oc_gf') if use_oc else ())
         flat = {k: traj[k].reshape((Ntot,) + traj[k].shape[2:]) for k in keep}
+        if use_aux_outcome and 'out4' in traj:
+            def _out_body(carry, inp):
+                fut_out4, fut_ok = carry
+                out4_t, done_t, cp_t = inp
+                fut_out4 = jnp.where(done_t[:, None, None], out4_t, fut_out4)
+                fut_ok = done_t | fut_ok
+                oh = jax.nn.one_hot(cp_t, NP, dtype=F32)
+                step_out = jnp.einsum('bp,bpk->bk', oh, fut_out4)
+                return (fut_out4, fut_ok), (step_out, fut_ok)
+
+            init_o = (jnp.zeros((B, NP, 3), F32), jnp.zeros((B,), bool))
+            _, (out_t, out_ok) = jax.lax.scan(_out_body, init_o, (traj['out4'], traj['done'], traj['cp']), reverse=True)
+            flat['out_tgt'] = out_t.reshape((Ntot, 3))
+            flat['out_ok'] = out_ok.reshape((Ntot,)).astype(F32)
         w_f = (traj['lrn'] & keep_mask).reshape(Ntot).astype(F32)
         adv_f = adv.reshape(Ntot)
         if use_bucket:
@@ -870,77 +1044,43 @@ def build(args):
         nstats['valid_step_frac'] = keep_mask.astype(F32).mean()
         ret_f = ret.reshape(Ntot)
         ekeys = jax.random.split(key, args.ppo_epochs)
-        perms = jax.vmap(lambda k_: jax.random.permutation(k_, Ntot)[: n_mb * mbs].reshape(n_mb, mbs))(ekeys)
         mkeys = jax.vmap(lambda k_: jax.random.split(jax.random.fold_in(k_, 1), n_mb))(ekeys)
+        if use_compact:
+            # per epoch: the same random permutation as the legacy path, stably partitioned so the w > 0 rows come
+            # first (still in random order); minibatch m takes active rows [m*n/n_mb, (m+1)*n/n_mb) (update()).
+            active = w_f > 0.0
+
+            def _order(k_):
+                pf = jax.random.permutation(k_, Ntot)
+                return pf[jnp.argsort(~active[pf], stable=True)].astype(jnp.int32)
+
+            orders = jax.vmap(_order)(ekeys)
+            nstats['n_active'] = active.astype(jnp.int32).sum()
+            return flat, adv_f, ret_f, w_f, orders, mkeys, nstats
+        perms = jax.vmap(lambda k_: jax.random.permutation(k_, Ntot)[: n_mb * mbs].reshape(n_mb, mbs))(ekeys)
         return flat, adv_f, ret_f, w_f, perms, mkeys, nstats
 
     @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3))
     def _mb_step_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, idx, kmb, ent_c, call_ent_c, lr_scale):
         mb = {k: v[idx] for k, v in flat.items()}
         mb['adv'], mb['ret'], mb['w'] = adv_f[idx], ret_f[idx], w_f[idx]
-        if use_sym:  # tok_feat / tok_valid are 18x-invariant; only tile ids relabel
-            sym = jax.random.randint(kmb, (mbs,), 0, NUM_SYM18)
-            mb['tf'], mb['a'], mb['mask'] = sym_v(mb['tf'], mb['a'], mb['mask'], sym)
-            mb['sp'] = sym_priv_v(mb['sp'], sym)
-            mb['tid'] = sym_tid_v(mb['tid'].astype(jnp.int32), sym)
+        return _mb_step_core(ap_, cp_, aos_, cos_, ls_, mb, kmb, ent_c, call_ent_c, lr_scale)
 
-        def loss_fn(params, scale):
-            ap__, cp__ = params
-            w = mb['w']
-            wn = jnp.maximum(w.sum(), 1.0)
-            wmean = lambda x: (w * x).sum() / wn  # noqa: E731
-            moe_bal_loss = jnp.zeros((), F32)
-            if 'moe_router' in ap__:
-                from phase3_moe_modules import actor_trunk_v6_moe, moe_load_balance_loss
-                lg, vpub, h, x, z_ten_v4, z_deal_v4, gate_w = actor_trunk_v6_moe(
-                    ap__, mb['tf'].astype(F32)[..., :n_tc], mb['gf'][..., :n_gd],
-                    mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32))
-                if getattr(args, 'moe_bal_coef', 0.0) > 0.0:
-                    moe_bal_loss = moe_load_balance_loss(gate_w)
-            else:
-                lg, vpub, h, x, z_ten_v4, z_deal_v4 = our_trunk_full(
-                    ap__, (mb['tf'].astype(F32), mb['gf'], mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32)))
-            lpa = jax.nn.log_softmax(masked_logits(lg, mb['mask']), -1)
-            nlp = jnp.take_along_axis(lpa, mb['a'][:, None], 1)[:, 0]
-            ent_per = -jnp.where(mb['mask'], jnp.exp(lpa) * lpa, 0.0).sum(-1)
-            ent = wmean(ent_per)
-            cw = w * (decision_bucket(mb['mask']) == 1).astype(F32)
-            call_ent = (cw * ent_per).sum() / jnp.maximum(cw.sum(), 1.0)
-            lr_ = nlp - mb['logp']
-            ratio = jnp.exp(lr_)
-            pg = -wmean(jnp.minimum(ratio * mb['adv'], jnp.clip(ratio, 1 - args.clip_eps, 1 + args.clip_eps) * mb['adv']))
-            vpub_loss = 0.5 * wmean(jnp.square(vpub - mb['ret']))
-            sp = mb['sp'].astype(F32)
-            vpriv = eval_critic(cp__, jax.lax.stop_gradient(h), jax.lax.stop_gradient(x), sp)
-            vpriv_loss = 0.5 * wmean(jnp.square(vpriv - mb['ret']))
-            total = (pg - ent_c * ent - call_ent_c * call_ent + args.vf_coef * vpriv_loss
-                     + args.vpub_aux_coef * vpub_loss + float(getattr(args, 'moe_bal_coef', 0.0)) * moe_bal_loss)
-            aux_def_loss = jnp.zeros((), F32)
-            aux_hand_loss = jnp.zeros((), F32)
-            if use_aux_def:  # s_priv used ONLY as a label
-                if use_v4_actor:
-                    z_ten, z_deal = z_ten_v4, z_deal_v4
-                else:
-                    z_ten, z_deal = aux_def_apply_v2(cp__['aux_def'], h, x)
-                opp_can_win = sp[:, PC_OPP_CAN_WIN:PC_OPP_CAN_WIN + 3 * 34].reshape(-1, 3, 34) > 0.5
-                bce = lambda z, y: optax.sigmoid_binary_cross_entropy(z, y).mean(-1)  # noqa: E731
-                aux_def_loss = wmean(bce(z_ten, opp_can_win.any(-1).astype(F32))
-                                     + bce(z_deal, opp_can_win.any(1).astype(F32)))
-                total = total + args.aux_def_coef * aux_def_loss
-            if use_aux_hand:
-                ph = aux_hand_apply_v2(cp__['aux_hand'], x)
-                aux_hand_loss = wmean(jnp.square(ph - sp[:, PC_OPP_HAND:PC_OPP_HAND + 3 * 34]).mean(-1))
-                total = total + args.aux_hand_coef * aux_hand_loss
-            aux = {'pg': pg, 'ent': ent, 'call_ent': call_ent, 'vpub_loss': vpub_loss, 'vpriv_loss': vpriv_loss,
-                   'aux_def_loss': aux_def_loss, 'aux_hand_loss': aux_hand_loss,
-                   'approx_kl': wmean((ratio - 1.0) - lr_),
-                   'clipfrac': wmean((jnp.abs(ratio - 1.0) > args.clip_eps).astype(F32))}
-            return total * scale, aux
+    @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3), static_argnames=('cap',))
+    def _mb_step_compact_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, order, start, count, kmb, ent_c,
+                             call_ent_c, lr_scale, cap):
+        """--compact-update minibatch: rows order[start : start + count] (all w > 0) padded to the STATIC capacity
+        ``cap`` with w = 0 (start / count are traced -> no recompilation across active counts). Every loss term is a
+        w-weighted mean normalised by the minibatch's own w-sum, so the padding contributes exactly nothing."""
+        j = jnp.arange(cap, dtype=jnp.int32)
+        idx = order[jnp.clip(start + j, 0, Ntot - 1)]
+        mb = {k: v[idx] for k, v in flat.items()}
+        mb['adv'], mb['ret'] = adv_f[idx], ret_f[idx]
+        mb['w'] = jnp.where(j < count, w_f[idx], 0.0)
+        return _mb_step_core(ap_, cp_, aos_, cos_, ls_, mb, kmb, ent_c, call_ent_c, lr_scale)
 
-        (_, aux), (ga, gc) = jax.value_and_grad(loss_fn, has_aux=True)((ap_, cp_), ls_['scale'])
-        inv = 1.0 / ls_['scale']
-        ga = jax.tree_util.tree_map(lambda g: g * inv, ga)
-        gc = jax.tree_util.tree_map(lambda g: g * inv, gc)
+    def _mb_step_core(ap_, cp_, aos_, cos_, ls_, mb, kmb, ent_c, call_ent_c, lr_scale):
+        aux, ga, gc = _mb_grads(ap_, cp_, ls_['scale'], mb, kmb, ent_c, call_ent_c)
         finite = jnp.all(jnp.array([jnp.all(jnp.isfinite(g)) for g in jax.tree_util.tree_leaves((ga, gc))]))
         ua, aos_n = opt_a.update(ga, aos_, ap_)
         if use_adaptive_kl:
@@ -956,16 +1096,136 @@ def build(args):
         aux['finite'] = finite.astype(F32)
         return sel(ap_n, ap_), sel(cp_n, cp_), sel(aos_n, aos_), sel(cos_n, cos_), ls_n, aux
 
+    @jax.jit
+    def _mb_grads_at(ap_, cp_, scale, flat, adv_f, ret_f, w_f, idx, valid, kmb, ent_c, call_ent_c):
+        """(aux, actor grads, critic grads) of the minibatch rows ``idx`` with w zeroed where ``~valid`` (tests)."""
+        mb = {k: v[idx] for k, v in flat.items()}
+        mb['adv'], mb['ret'], mb['w'] = adv_f[idx], ret_f[idx], jnp.where(valid, w_f[idx], 0.0)
+        return _mb_grads(ap_, cp_, scale, mb, kmb, ent_c, call_ent_c)
+
+    def _mb_grads(ap_, cp_, loss_scale, mb, kmb, ent_c, call_ent_c):
+        """-> (aux, ga, gc): loss-scaled value_and_grad of the PPO minibatch loss, gradients un-scaled."""
+        if use_sym:  # tok_feat / tok_valid are 18x-invariant; only tile ids relabel
+            sym = jax.random.randint(kmb, (mb['a'].shape[0],), 0, NUM_SYM18)
+            mb['tf'], mb['a'], mb['mask'] = sym_v(mb['tf'], mb['a'], mb['mask'], sym)
+            mb['sp'] = sym_priv_v(mb['sp'], sym)
+            mb['tid'] = sym_tid_v(mb['tid'].astype(jnp.int32), sym)
+            if use_oc:  # oracle tile channels relabel with the SAME group element (oc_gf is invariant)
+                mb['oc_tf'] = sym_oc_v(mb['oc_tf'], sym)
+
+        def loss_fn(params, scale):
+            ap__, cp__ = params
+            w = mb['w']
+            wn = jnp.maximum(w.sum(), 1.0)
+            wmean = lambda x: (w * x).sum() / wn  # noqa: E731
+            moe_bal_loss = jnp.zeros((), F32)
+            aux_out_v7 = None
+            if 'moe_router' in ap__:
+                from phase3_moe_modules import actor_trunk_v6_moe, moe_load_balance_loss
+                lg, vpub, h, x, z_ten_v4, z_deal_v4, gate_w = actor_trunk_v6_moe(
+                    ap__, _prep_learner_tf(mb['tf'].astype(F32)[..., :n_tc]), mb['gf'][..., :n_gd],
+                    mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32))
+                if getattr(args, 'moe_bal_coef', 0.0) > 0.0:
+                    moe_bal_loss = moe_load_balance_loss(gate_w)
+            elif use_v7_actor:
+                from phase4_v7_modules import actor_trunk_v7
+                lg, vpub, h, x, z_ten_v4, z_deal_v4, aux_out_v7 = actor_trunk_v7(
+                    ap__, _prep_learner_tf(mb['tf'].astype(F32)[..., :n_tc]), mb['gf'][..., :n_gd],
+                    mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32),
+                    compute_dtype=v7_dtype)
+            else:
+                lg, vpub, h, x, z_ten_v4, z_deal_v4 = our_trunk_full(
+                    ap__, (mb['tf'].astype(F32), mb['gf'], mb['tok'].astype(F32), mb['tid'].astype(jnp.int32), mb['tv'].astype(F32)))
+            ml_mb = masked_logits(lg, mb['mask'])
+            lpa = jax.nn.log_softmax(ml_mb, -1)
+            nlp = jnp.take_along_axis(lpa, mb['a'][:, None], 1)[:, 0]
+            probs_mb = jnp.where(mb['mask'], jnp.exp(lpa), 0.0)
+            ent_per = -jnp.where(mb['mask'], probs_mb * lpa, 0.0).sum(-1)
+            ent = wmean(ent_per)
+            bkt = decision_bucket(mb['mask'])
+            cw = w * (bkt == 1).astype(F32)
+            call_ent = (cw * ent_per).sum() / jnp.maximum(cw.sum(), 1.0)
+            dw = w * (bkt == 0).astype(F32)
+            disc_sat_frac = (dw * (probs_mb.max(-1) > 0.99).astype(F32)).sum() / jnp.maximum(dw.sum(), 1.0)
+            z_loss = jnp.zeros((), F32)
+            if z_loss_coef > 0.0:
+                lse = jax.scipy.special.logsumexp(ml_mb, axis=-1)
+                z_loss = wmean(jnp.square(lse))
+            lr_ = nlp - mb['logp']
+            ratio = jnp.exp(lr_)
+            pg = -wmean(jnp.minimum(ratio * mb['adv'], jnp.clip(ratio, 1 - args.clip_eps, 1 + args.clip_eps) * mb['adv']))
+            vpub_loss = 0.5 * wmean(jnp.square(vpub - mb['ret']))
+            sp = mb['sp'].astype(F32)
+            oc_mb = (mb['oc_tf'].astype(F32), mb['oc_gf'].astype(F32)) if use_oc else (None, None)
+            vpriv = eval_critic(cp__, jax.lax.stop_gradient(h), jax.lax.stop_gradient(x), sp, *oc_mb)
+            vpriv_loss = 0.5 * wmean(jnp.square(vpriv - mb['ret']))
+            total = (pg - ent_c * ent - call_ent_c * call_ent + args.vf_coef * vpriv_loss
+                     + args.vpub_aux_coef * vpub_loss + float(getattr(args, 'moe_bal_coef', 0.0)) * moe_bal_loss
+                     + z_loss_coef * z_loss)
+            aux_def_loss = jnp.zeros((), F32)
+            aux_hand_loss = jnp.zeros((), F32)
+            aux_outcome_loss = jnp.zeros((), F32)
+            if use_aux_def:  # s_priv used ONLY as a label
+                if use_v4_actor or use_v7_actor:
+                    z_ten, z_deal = z_ten_v4, z_deal_v4
+                else:
+                    z_ten, z_deal = aux_def_apply_v2(cp__['aux_def'], h, x)
+                opp_can_win = sp[:, PC_OPP_CAN_WIN:PC_OPP_CAN_WIN + 3 * 34].reshape(-1, 3, 34) > 0.5
+                bce = lambda z, y: optax.sigmoid_binary_cross_entropy(z, y).mean(-1)  # noqa: E731
+                aux_def_loss = wmean(bce(z_ten, opp_can_win.any(-1).astype(F32))
+                                     + bce(z_deal, opp_can_win.any(1).astype(F32)))
+                total = total + args.aux_def_coef * aux_def_loss
+            if use_aux_hand:
+                ph = aux_hand_apply_v2(cp__['aux_hand'], x)
+                aux_hand_loss = wmean(jnp.square(ph - sp[:, PC_OPP_HAND:PC_OPP_HAND + 3 * 34]).mean(-1))
+                total = total + args.aux_hand_coef * aux_hand_loss
+            if use_aux_outcome and aux_out_v7 is not None and 'out_tgt' in mb:
+                wo = w * mb['out_ok']
+                won = jnp.maximum(wo.sum(), 1.0)
+                bce1 = lambda z, y: optax.sigmoid_binary_cross_entropy(z, y)  # noqa: E731
+                per_o = (bce1(aux_out_v7[:, 0], mb['out_tgt'][:, 0])
+                         + bce1(aux_out_v7[:, 1], mb['out_tgt'][:, 1])
+                         + optax.huber_loss(aux_out_v7[:, 2], mb['out_tgt'][:, 2], delta=1.0))
+                aux_outcome_loss = (wo * per_o).sum() / won
+                total = total + aux_outcome_coef * aux_outcome_loss
+            aux = {'pg': pg, 'ent': ent, 'call_ent': call_ent, 'disc_sat_frac': disc_sat_frac,
+                   'z_loss': z_loss, 'vpub_loss': vpub_loss, 'vpriv_loss': vpriv_loss,
+                   'aux_def_loss': aux_def_loss, 'aux_hand_loss': aux_hand_loss, 'aux_outcome_loss': aux_outcome_loss,
+                   'approx_kl': wmean((ratio - 1.0) - lr_),
+                   'clipfrac': wmean((jnp.abs(ratio - 1.0) > args.clip_eps).astype(F32))}
+            return total * scale, aux
+
+        (_, aux), (ga, gc) = jax.value_and_grad(loss_fn, has_aux=True)((ap_, cp_), loss_scale)
+        inv = 1.0 / loss_scale
+        ga = jax.tree_util.tree_map(lambda g: g * inv, ga)
+        gc = jax.tree_util.tree_map(lambda g: g * inv, gc)
+        return aux, ga, gc
+
     def update(ap, cp, aos, cos, ls, traj, v4_last, key, ent_c, call_ent_c, lr_scale=jnp.float32(1.0)):
         flat, adv_f, ret_f, w_f, perms, mkeys, nstats = _prep_update(traj, v4_last, key)
+        if use_compact:
+            if isinstance(ap, dict) and 'moe_router' in ap:
+                raise ValueError('--compact-update does not support Soft-MoE actors (unweighted load-balance loss)')
+            # exactly n_mb optimizer steps per epoch (== legacy step count / LR schedule); the n_active w > 0 rows are
+            # split evenly over them (legacy: ~Binomial(mbs, active_frac) per minibatch), each used once per epoch.
+            n_act = int(nstats['n_active'])  # one host sync per update (update() already syncs on approx_kl)
+            cap = mbs_c if -(-n_act // n_mb) <= mbs_c else mbs
+            bounds = [(m * n_act) // n_mb for m in range(n_mb + 1)]
+            nstats['upd_active_frac'] = jnp.float32(n_act / Ntot)
+            nstats['upd_mb_cap'] = jnp.float32(cap)
         ep_auxs = []
         halted = False
         for ep in range(args.ppo_epochs):
             mb_auxs = []
             for m in range(n_mb):
-                ap, cp, aos, cos, ls, aux = _mb_step_jit(
-                    ap, cp, aos, cos, ls, flat, adv_f, ret_f, w_f, perms[ep, m], mkeys[ep, m],
-                    ent_c, call_ent_c, lr_scale)
+                if use_compact:
+                    ap, cp, aos, cos, ls, aux = _mb_step_compact_jit(
+                        ap, cp, aos, cos, ls, flat, adv_f, ret_f, w_f, perms[ep], jnp.int32(bounds[m]),
+                        jnp.int32(bounds[m + 1] - bounds[m]), mkeys[ep, m], ent_c, call_ent_c, lr_scale, cap=cap)
+                else:
+                    ap, cp, aos, cos, ls, aux = _mb_step_jit(
+                        ap, cp, aos, cos, ls, flat, adv_f, ret_f, w_f, perms[ep, m], mkeys[ep, m],
+                        ent_c, call_ent_c, lr_scale)
                 mb_auxs.append(aux)
             ep_aux = {k: jnp.mean(jnp.stack([a[k] for a in mb_auxs])) for k in mb_auxs[0]}
             ep_auxs.append(ep_aux)
@@ -1003,10 +1263,14 @@ def build(args):
         'sample_contexts': jax.jit(sample_contexts, static_argnums=(2,)),  # diagnostics / tests
         'make_pool': jax.jit(make_pool),
         'per_player_gae': per_player_gae,
-        'values_all_seats': values_all_seats,
+        'values_all_seats': values_all_seats, 'oc_all_seats': oc_all_seats, 'eval_critic': eval_critic,
+        'use_omniscient_critic': use_oc,
         'opt_a': opt_a, 'opt_c': opt_c, 'grp_opt': grp_opt, 'env': env_single,
         'B_opp': B_opp, 'B_self': B_self, 'use_anchor': use_anchor, 'use_dup': use_dup,
         'ponchi_mask': _ponchi_mask_87, 'call_guard_masks': call_guard_masks, 'guard_mode': guard_mode,
+        # perf-optimisation internals (test_perf_optimizations.py)
+        'obs_cs_v': obs_cs_v, 'prep_update': _prep_update, 'mb_step': _mb_step_jit,
+        'mb_step_compact': _mb_step_compact_jit, 'mb_grads_at': _mb_grads_at, 'mbs_c': mbs_c, 'n_mb': n_mb,
     }
 
 
@@ -1026,24 +1290,38 @@ def build_eval(args):
     assert guard_mode in GUARD_MODES, guard_mode
     cs_table_v = jax.vmap(call_shanten_table, in_axes=(0, None))
 
-    def our_mask(st, sc):
+    def our_mask(st, sc, cs=None):
         """OUR seat's legal mask under --train-call-shanten-guard (the evaluated policy = trained policy + guard);
-        the reference opponents always play their raw legal mask."""
+        the reference opponents always play their raw legal mask. ``cs`` = precomputed batched call_shanten_table."""
         m = st.legal_action_mask
         if guard_mode == 'off':
             return m
         if guard_mode == 'advance_normal_or_yakuhai':
             return m & ~jax.vmap(call_guard_blocked, in_axes=(0, None, None))(st, sc, guard_mode)
-        cur, after, legal = cs_table_v(st, sc)
+        cur, after, legal = cs_table_v(st, sc) if cs is None else cs
         return m & ~guard_blocked_from_table(cur, after, legal, m, guard_mode)
-    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)),
-                     in_axes=(0, None))
+    drop_greedy_ukeire = bool(getattr(args, 'drop_greedy_ukeire', False))
+    v7_dtype = {'bf16': jnp.bfloat16, 'f16': jnp.float16, 'f32': jnp.float32}[
+        str(getattr(args, 'v7_compute_dtype', 'bf16'))]
+    _bundle_gd = getattr(args, 'bundle_glob_dim', None) or bundle_glob_dim(n_gd)
+    obs_v = jax.vmap(functools.partial(obs_bundle, glob_dim=_bundle_gd), in_axes=(0, None))
+    _obs_cs_v = jax.vmap(functools.partial(obs_bundle_with_cs, glob_dim=_bundle_gd), in_axes=(0, None))
+    dedup_cs = not bool(getattr(args, 'disable_cs_dedup', False))
+
+    def obs_cs_v(st, sc):
+        if dedup_cs and guard_mode != 'off':
+            return _obs_cs_v(st, sc)
+        return obs_v(st, sc), None
 
     def our_apply(ap, o):
+        tf_in = apply_drop_greedy_ukeire(o[0][..., :n_tc]) if drop_greedy_ukeire else o[0][..., :n_tc]
+        if getattr(args, 'use_v7_actor', False):
+            from phase4_v7_modules import actor_apply_v7
+            return actor_apply_v7(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4], compute_dtype=v7_dtype)
         if getattr(args, 'use_v4_actor', False):
             from phase3_v4_modules import actor_apply_v4
-            return actor_apply_v4(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
-        return actor_apply_v2(ap, o[0][..., :n_tc], o[1][..., :n_gd], o[2], o[3], o[4])
+            return actor_apply_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
+        return actor_apply_v2(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
 
     def make(opp, opp_fn=None):
         def run(actor_p, opp_p, seed_keys, sc):
@@ -1061,9 +1339,9 @@ def build_eval(args):
             def body(c):
                 st, kc, i, cnt, flag = c
                 mask = st.legal_action_mask
-                o = obs_v(st, sc)
+                o, cs_o = obs_cs_v(st, sc)
                 lg, _, _ = our_apply(actor_p, o)
-                ours = jnp.argmax(masked_logits(lg, our_mask(st, sc)), -1)
+                ours = jnp.argmax(masked_logits(lg, our_mask(st, sc, cs_o)), -1)
                 if opp == 'shanten':
                     theirs = jax.vmap(shanten_greedy_action)(jax.vmap(env_eval.observe)(st), mask)
                 elif opp == 'v2':
@@ -1191,6 +1469,11 @@ def parse_args(argv=None):
                     help='integrate public-only aux_def (tenpai+dealin) into actor_params with stop_grad residual gates')
     ap.add_argument('--use-tile-critic', action='store_true',
                     help='exact 18x-invariant tile-structured privileged critic aligning actor x with sp_tile')
+    ap.add_argument('--use-omniscient-critic', action='store_true',
+                    help='Omniscient ASYMMETRIC critic: the training-only critic (MLP or --use-tile-critic) also reads '
+                         f'the v7_oracle extra channels ({ORACLE_CRITIC_TILE_CH} tile + {ORACLE_CRITIC_GLOB_DIM} glob: '
+                         'opponent hands / waits, live-wall draw order, ura / kan dora) of the true state; the actor '
+                         'stays 100%% public (no oracle marker). Not with --obs-version v7_oracle')
     ap.add_argument('--def-anchor-frac', type=float, default=0.0,
                     help='prob. a PFSP-half env plays the pure-JAX zero-base betaori defensive anchor')
     ap.add_argument('--self-def-frac', type=float, default=0.0,
@@ -1246,7 +1529,56 @@ def parse_args(argv=None):
                          'guarded mask is stored in traj, so PPO logp / entropy use the same action set. off = legacy')
     ap.add_argument('--adaptive-kl-max-lr', type=float, default=6e-4,
                     help='upper bound on cur_lr when --adaptive-kl-target > 0 (default 6e-4; set e.g. 2e-4 on resume)')
+    # ---- Phase 4 (HakuZero-v7): Tile-Transformer + v7 features + saturation / outcome aux ----
+    ap.add_argument('--use-v7-actor', action='store_true',
+                    help='use 18x-equivariant Suit-Conv + 35x35 Relational Tile-Transformer actor (phase4_v7_modules)')
+    ap.add_argument('--v7-n-blocks', type=int, default=5)
+    ap.add_argument('--v7-ffn-dim', type=int, default=288)
+    ap.add_argument('--v7-compute-dtype', choices=('bf16', 'f16', 'f32'), default='bf16')
+    ap.add_argument('--drop-greedy-ukeire', action='store_true',
+                    help='zero TC_UKEIRE (40) & TC_MAX_UKEIRE_MIN_SHANTEN (41) in training/eval bundle')
+    ap.add_argument('--z-loss-coef', type=float, default=0.0,
+                    help='logit z-loss coefficient on legal logsumexp^2 to prevent softmax saturation')
+    ap.add_argument('--aux-outcome-coef', type=float, default=0.0,
+                    help='dense kyoku-outcome aux weight (win/dealin BCE + score/8000 Huber) from public h in v7')
+    # ---- compute-efficiency optimisations (2026-12-07; test_perf_optimizations.py) ----
+    ap.add_argument('--compact-update', action='store_true',
+                    help='PPO update: gather only w > 0 rows (learner decisions kept by GAE) into minibatches of static '
+                         'capacity ceil8(minibatch_size * --compact-mb-frac) (fallback: minibatch_size when they do not '
+                         'fit); same n_mb optimizer steps / epoch, every active row once per epoch. Off = legacy')
+    ap.add_argument('--compact-mb-frac', type=float, default=0.75,
+                    help='--compact-update static minibatch capacity as a fraction of --minibatch-size (0 < f <= 1)')
+    ap.add_argument('--no-skip-forced', action='store_true',
+                    help='collect / side_run: env.step once per scan step instead of step_skip_forced (vmap(while_loop)); '
+                         'forced one-legal-action nodes become ordinary steps that are GAE pass-through (w = 0) and are '
+                         'excluded from learner decision counts / telemetry. Changes how many decisions a '
+                         '--rollout-len window holds (D-24 confound). Off = legacy')
+    ap.add_argument('--disable-cs-dedup', action='store_true',
+                    help='recompute call_shanten_table for the guard / non-advancing-call telemetry instead of reusing '
+                         'the v6 / v7 / v7_oracle observation\'s table (outputs are bit-identical either way)')
     args = ap.parse_args(argv)
+    if not (0.0 < args.compact_mb_frac <= 1.0):
+        raise ValueError(f'--compact-mb-frac must be in (0, 1] (got {args.compact_mb_frac})')
+    if args.compact_update and args.use_v6_moe:
+        raise ValueError('--compact-update is not supported with --use-v6-moe (the MoE load-balance loss is an '
+                         'unweighted mean over ALL minibatch rows, so padding / dropped w = 0 rows would change it)')
+    if args.crn_every > 0 and (args.use_v7_actor or args.drop_greedy_ukeire):
+        raise ValueError('--crn-every > 0 is not compatible with --use-v7-actor or --drop-greedy-ukeire')
+    if args.drop_greedy_ukeire and args.obs_version in ('v1', 'v2'):
+        raise ValueError(f'--drop-greedy-ukeire requires obs_version >= v3 (got {args.obs_version})')
+    if args.obs_version == ORACLE_OBS_VERSION:
+        if not (args.use_v7_actor or args.use_v4_actor):
+            raise ValueError(f'--obs-version {ORACLE_OBS_VERSION} (OMNISCIENT cheat experiment) requires --use-v7-actor or '
+                             f'--use-v4-actor')
+        if args.crn_every > 0:
+            raise ValueError(f'--crn-every > 0 is not supported with --obs-version {ORACLE_OBS_VERSION}')
+    if args.use_omniscient_critic and args.obs_version == ORACLE_OBS_VERSION:
+        raise ValueError(f'--use-omniscient-critic is for fair (public-actor) runs; with --obs-version '
+                         f'{ORACLE_OBS_VERSION} the actor itself already sees every oracle channel')
+    if args.use_v7_actor:
+        assert args.d_model == args.attn_heads * args.attn_dk, (
+            f'--use-v7-actor requires --d-model ({args.d_model}) == --attn-heads * --attn-dk '
+            f'({args.attn_heads}*{args.attn_dk}={args.attn_heads * args.attn_dk}); e.g. pass --d-model 192 --attn-heads 6 --attn-dk 32')
     assert 0.0 <= args.late_game_frac <= 1.0 and args.save_every_sec >= 0.0
     assert (args.num_envs * args.rollout_len) % args.minibatch_size == 0
     assert 0.0 <= args.pfsp_frac < 1.0 and args.pool_size >= 1 and args.snap_every >= 1
@@ -1258,8 +1590,8 @@ def parse_args(argv=None):
     return args
 
 
-def load_actor_checkpoint(path, label):
-    """-> (params, policy_fn, description) or (None, None, None)."""
+def load_actor_checkpoint(path, label, allow_oracle: bool = False):
+    """-> (params, policy_fn, description) or (None, None, None). Oracle checkpoints raise unless ``allow_oracle``."""
     from phase2b_arm_bplus import _load_pickle_tree
     if not path:
         return None, None, None
@@ -1267,7 +1599,7 @@ def load_actor_checkpoint(path, label):
         print(f'{TAG} WARNING: {label} params {path} not found -> skipped', flush=True)
         return None, None, None
     p = _load_pickle_tree(path)
-    fn, desc = policy_fn_for(p)
+    fn, desc = policy_fn_for(p, allow_oracle=allow_oracle)
     print(f'{TAG} {label} params loaded ({desc})', flush=True)
     return p, fn, desc
 
@@ -1314,6 +1646,45 @@ def load_resume_tree(path, ref, label):
     return match_resume_tree(raw, ref, label)
 
 
+def upgrade_critic_for_oc(raw_critic, ref_critic):
+    """Warm-start a parent critic WITHOUT oracle critic inputs into an --use-omniscient-critic tree ``ref_critic``.
+
+    Zero rows are appended to the input weights the oracle inputs meet (all of them are appended LAST in their
+    concatenation): MLP ``priv1.w`` (+2*23+26 rows: exact, step-0 values identical to the parent), tile critic
+    ``t1.w`` (+23 rows: exact) and ``fc1.w`` (+26 rows) with ``ln_c`` extended by gain 1 / bias 0 (NOT exact: ln_c
+    normalises over the widened vector, so its statistics move). Returns (tree, upgraded: bool); a tree that already
+    matches (or is unrelated) is returned unchanged and is then checked by match_resume_tree."""
+    if not (isinstance(raw_critic, dict) and isinstance(ref_critic, dict)):
+        return raw_critic, False
+
+    def rows(t, k):
+        return int(np.shape(t[k]['w'])[0]) if (k in t and isinstance(t[k], dict) and 'w' in t[k]) else None
+
+    def pad_rows(w, n):
+        w = np.asarray(w)
+        return np.concatenate([w, np.zeros((n, w.shape[1]), w.dtype)])
+
+    out = dict(raw_critic)
+    n_mlp = 2 * ORACLE_CRITIC_TILE_CH + ORACLE_CRITIC_GLOB_DIM
+    if 'priv1' in ref_critic and rows(ref_critic, 'priv1') is not None and rows(raw_critic, 'priv1') is not None:
+        if rows(ref_critic, 'priv1') - rows(raw_critic, 'priv1') != n_mlp:
+            return raw_critic, False
+        out['priv1'] = {**raw_critic['priv1'], 'w': pad_rows(raw_critic['priv1']['w'], n_mlp)}
+        return out, True
+    if 't1' in ref_critic and all(rows(t, k) is not None for t in (ref_critic, raw_critic) for k in ('t1', 'fc1')):
+        if (rows(ref_critic, 't1') - rows(raw_critic, 't1'), rows(ref_critic, 'fc1') - rows(raw_critic, 'fc1')) != (
+                ORACLE_CRITIC_TILE_CH, ORACLE_CRITIC_GLOB_DIM):
+            return raw_critic, False
+        out['t1'] = {**raw_critic['t1'], 'w': pad_rows(raw_critic['t1']['w'], ORACLE_CRITIC_TILE_CH)}
+        out['fc1'] = {**raw_critic['fc1'], 'w': pad_rows(raw_critic['fc1']['w'], ORACLE_CRITIC_GLOB_DIM)}
+        g, b = np.asarray(raw_critic['ln_c']['g']), np.asarray(raw_critic['ln_c']['b'])
+        out['ln_c'] = {**raw_critic['ln_c'],
+                       'g': np.concatenate([g, np.ones((ORACLE_CRITIC_GLOB_DIM,), g.dtype)]),
+                       'b': np.concatenate([b, np.zeros((ORACLE_CRITIC_GLOB_DIM,), b.dtype)])}
+        return out, True
+    return raw_critic, False
+
+
 def save_checkpoint(out_dir, actor_p, critic_p, grp_p, grp_t, subdir: str = ''):
     """Atomically (tmp + rename) write the 4 checkpoint pickles (plus optional distinct subdir)."""
     import os
@@ -1350,10 +1721,19 @@ def main():
     print(f'{TAG} devices={jax.devices()} jax={jax.__version__} mahjax={getattr(mahjax, "__version__", "?")}', flush=True)
 
     n_tc, n_gd = OBS_DIMS[args.obs_version]
+    is_oracle_run = args.obs_version == ORACLE_OBS_VERSION
+    if is_oracle_run:
+        print(f'{TAG} !!! OMNISCIENT ORACLE CHEAT RUN (--obs-version {ORACLE_OBS_VERSION}): the actor sees opponents\' '
+              f'hands, waits, the live-wall draw order and ura/kan dora. Checkpoints are tagged {ORACLE_MARKER_KEY!r} '
+              f'and are refused by eval_vs_mortal_libriichi / riichilab_bot / eval_ladder_mahjax. !!!', flush=True)
+    if args.use_omniscient_critic:
+        print(f'{TAG} OMNISCIENT ASYMMETRIC CRITIC enabled (training-only critic sees v7_oracle extra '
+              f'{ORACLE_CRITIC_TILE_CH} tile + {ORACLE_CRITIC_GLOB_DIM} glob ch; actor remains 100% public)', flush=True)
     sc = load_shanten_cache_flat()  # the v4 bundle is always computed (other versions are its prefixes)
-    armb_p, armb_fn, armb_desc = load_actor_checkpoint(args.arm_b_params, 'Arm B')
-    champ_p, champ_fn, champ_desc = load_actor_checkpoint(args.arm_bplus_params, 'previous champion')
-    anc_p, anc_fn, anc_desc = load_actor_checkpoint(args.anchor_params, 'anchor')
+    armb_p, armb_fn, armb_desc = load_actor_checkpoint(args.arm_b_params, 'Arm B', allow_oracle=is_oracle_run)
+    champ_p, champ_fn, champ_desc = load_actor_checkpoint(args.arm_bplus_params, 'previous champion',
+                                                          allow_oracle=is_oracle_run)
+    anc_p, anc_fn, anc_desc = load_actor_checkpoint(args.anchor_params, 'anchor', allow_oracle=is_oracle_run)
     args.anchor_fn = anc_fn
     args.bundle_glob_dim = bundle_glob_dim(n_gd, *(actor_glob_dim(p) for p in (armb_p, champ_p, anc_p) if p is not None))
     print(f'{TAG} args={json.dumps({k: v for k, v in vars(args).items() if k != "anchor_fn"})}', flush=True)
@@ -1367,18 +1747,30 @@ def main():
     anc_arg = anc_p if fns['use_anchor'] else jnp.zeros((), F32)
 
     from phase3_v4_modules import init_actor_v4, init_tile_critic
+    from phase4_v7_modules import (
+        has_v7_stability_keys, infer_arch_v7, init_actor_v7, is_v7_actor_params, set_init_bias_v7, strip_v7_stability_keys)
     env_key = jax.random.PRNGKey(args.seed)
     pol_key = jax.random.key(args.seed + 1, impl=args.prng_impl)
     env_key, k_a, k_c, k_g, k_side, k_car = jax.random.split(env_key, 6)
-    if args.use_v4_actor:
+    if args.use_v7_actor:
+        actor_p = init_actor_v7(
+            k_a, n_tc, n_gd, args.d_model, args.v7_n_blocks, args.v7_ffn_dim,
+            args.hidden, args.attn_heads, args.attn_dk)
+    elif args.use_v4_actor:
         actor_p = init_actor_v4(k_a, n_tc, n_gd, args.d_model, args.n_blocks, args.hidden, args.attn_heads, args.attn_dk)
     else:
         actor_p = init_actor_v2(k_a, n_tc, n_gd, args.d_model, args.n_blocks, args.hidden, args.attn_heads, args.attn_dk)
+    if args.drop_greedy_ukeire:
+        actor_p['drop_greedy_ukeire_marker'] = jnp.zeros((0,), F32)
+    if is_oracle_run:
+        actor_p[ORACLE_MARKER_KEY] = jnp.zeros((0,), F32)
+    oc_dims = ({'oc_tile_ch': ORACLE_CRITIC_TILE_CH, 'oc_glob_dim': ORACLE_CRITIC_GLOB_DIM}
+               if args.use_omniscient_critic else {})
     if args.use_tile_critic:
-        critic_p = init_tile_critic(k_c, args.hidden, args.d_model)
+        critic_p = init_tile_critic(k_c, args.hidden, args.d_model, **oc_dims)
     else:
-        critic_p = init_critic(k_c, args.hidden)
-    if args.aux_def_coef > 0.0 and not args.use_v4_actor:
+        critic_p = init_critic(k_c, args.hidden, **oc_dims)
+    if args.aux_def_coef > 0.0 and not (args.use_v4_actor or args.use_v7_actor):
         critic_p['aux_def'] = init_aux_def_v2(jax.random.fold_in(k_c, 1), args.hidden, args.d_model)
     if args.aux_hand_coef > 0.0:
         critic_p['aux_hand'] = init_aux_hand_v2(jax.random.fold_in(k_c, 2), args.d_model)
@@ -1388,6 +1780,21 @@ def main():
     if args.resume_dir:
         rd = Path(args.resume_dir)
         raw_actor = _load_pickle_tree(rd / CKPT_FILES[0])
+        parent_is_oracle = is_oracle_actor_params(raw_actor)
+        if parent_is_oracle and not is_oracle_run:
+            raise ValueError(f'--resume-dir {rd} holds an OMNISCIENT {ORACLE_OBS_VERSION} checkpoint; it can only be resumed '
+                             f'with --obs-version {ORACLE_OBS_VERSION} (got {args.obs_version})')
+        if is_oracle_run and not parent_is_oracle:
+            raise ValueError(f'--resume-dir {rd} holds a fair (non-oracle) checkpoint; --obs-version {ORACLE_OBS_VERSION} '
+                             f'runs must start fresh or resume an oracle checkpoint')
+        if is_oracle_run and ORACLE_MARKER_KEY not in raw_actor:
+            raise ValueError(f'--resume-dir {rd}: oracle-width actor without {ORACLE_MARKER_KEY!r} (tampered checkpoint)')
+        has_drop_ckpt = isinstance(raw_actor, dict) and ('drop_greedy_ukeire_marker' in raw_actor)
+        if has_drop_ckpt and not args.drop_greedy_ukeire:
+            raise ValueError(f'--resume-dir {rd} was trained with --drop-greedy-ukeire; pass --drop-greedy-ukeire to resume')
+        if args.drop_greedy_ukeire and not has_drop_ckpt:
+            raw_actor = dict(raw_actor)
+            raw_actor['drop_greedy_ukeire_marker'] = jnp.zeros((0,), F32)
         n_gd_parent = int(np.shape(raw_actor['glob_in']['w'])[0])
         if n_gd_parent != n_gd:
             raw_actor = upgrade_actor_glob_dim(raw_actor, n_gd)
@@ -1404,8 +1811,24 @@ def main():
                     v4_loaded, jax.random.fold_in(k_a, 99), n_experts=4, n_expert_blocks=2, perturb_std=1e-3)
                 print(f'{TAG} UPGRADED v4/v5 actor from {rd} -> v6 Soft-MoE (4 experts, zero-loss warm-start)', flush=True)
         else:
+            if is_v7_actor_params(actor_p) and is_v7_actor_params(raw_actor) and not has_v7_stability_keys(raw_actor):
+                # Legacy (pre stem-LN / LayerScale / QK-Norm) v7 parent: resume it in its own layout (exact legacy forward)
+                actor_p = strip_v7_stability_keys(actor_p)
+                print(f'{TAG} RESUMING legacy v7 actor layout (no ln_stem / LayerScale / QK-Norm keys)', flush=True)
             actor_p = match_resume_tree(raw_actor, actor_p, 'actor')  # NO init-bias override on resume
-        critic_p = load_resume_tree(rd / CKPT_FILES[1], critic_p, 'critic')
+        with open(rd / CKPT_FILES[1], 'rb') as f:
+            raw_critic = pickle.load(f)
+        if args.use_omniscient_critic:
+            raw_critic, oc_up = upgrade_critic_for_oc(raw_critic, critic_p)
+            if oc_up:
+                print(f'{TAG} UPGRADED parent critic -> omniscient critic inputs (zero rows for the oracle channels; '
+                      f'{"tile critic: ln_c widened, not bit-exact" if args.use_tile_critic else "exact"})', flush=True)
+        else:
+            _, would_shrink = upgrade_critic_for_oc(critic_p, raw_critic)
+            if would_shrink:
+                raise ValueError(f'--resume-dir {rd} holds an omniscient-critic critic; pass --use-omniscient-critic '
+                                 f'to resume it (or start a fresh critic)')
+        critic_p = match_resume_tree(raw_critic, critic_p, 'critic')
         grp_p = load_resume_tree(rd / CKPT_FILES[2], grp_p, 'grp')
         has_t = (rd / CKPT_FILES[3]).exists()
         grp_t_resume = load_resume_tree(rd / CKPT_FILES[3], grp_p, 'grp_target') if has_t else _copy_tree(grp_p)
@@ -1419,18 +1842,22 @@ def main():
               f'(pi.b PASS={resume_info["pi_b_pass"]:+.4f} RIICHI={resume_info["pi_b_riichi"]:+.4f}); '
               f'fresh optimizers (lr={args.lr})', flush=True)
     else:
-        actor_p = set_init_bias_v2(actor_p, args.pass_init_bias, args.riichi_init_bias)
-        if args.use_v6_moe:
-            from phase3_moe_modules import upgrade_v4_to_v6_moe
-            actor_p = upgrade_v4_to_v6_moe(
-                actor_p, jax.random.fold_in(k_a, 99), n_experts=4, n_expert_blocks=2, perturb_std=1e-2)
+        if args.use_v7_actor:
+            actor_p = set_init_bias_v7(actor_p, args.pass_init_bias, args.riichi_init_bias)
+        else:
+            actor_p = set_init_bias_v2(actor_p, args.pass_init_bias, args.riichi_init_bias)
+            if args.use_v6_moe:
+                from phase3_moe_modules import upgrade_v4_to_v6_moe
+                actor_p = upgrade_v4_to_v6_moe(
+                    actor_p, jax.random.fold_in(k_a, 99), n_experts=4, n_expert_blocks=2, perturb_std=1e-2)
     aos = fns['opt_a'].init(actor_p)
     cos = fns['opt_c'].init(critic_p)
     gos = fns['grp_opt'].init(grp_p)
     ls = {'scale': jnp.asarray(args.loss_scale_init, jnp.float32), 'good': jnp.zeros((), jnp.int32)}
     n_actor = count_params(actor_p)
     n_critic = count_params(critic_p)
-    print(f'{TAG} actor(v2 attn, obs {args.obs_version}) arch={infer_arch_v2(actor_p)} params={n_actor:,} '
+    arch_desc = infer_arch_v7(actor_p) if is_v7_actor_params(actor_p) else infer_arch_v2(actor_p)
+    print(f'{TAG} actor(obs {args.obs_version}) arch={arch_desc} params={n_actor:,} '
           f'critic(priv)+aux params={n_critic:,}', flush=True)
 
     side = fns['init_side'](k_side)
@@ -1617,7 +2044,8 @@ def main():
             print(f'{TAG} it={it} t={train_sec:.0f}s dec={tot["decisions"]:,} ({tot["decisions"] / train_sec:,.0f}/s) '
                   f'ep={tot["episodes"]:,} side_h={tot["side_hanchans"]:,} pg={row["pg"]:+.4f} ent={row["ent"]:.3f} '
                   f'kl={row["approx_kl"]:.4f} ep_run={row["epochs_run"]:.0f} aux_def={row["aux_def_loss"]:.4f} '
-                  f'aux_hand={row["aux_hand_loss"]:.4f} vpub={row["vpub_loss"]:.4f} vpriv={row["vpriv_loss"]:.4f} '
+                  f'aux_hand={row["aux_hand_loss"]:.4f} aux_out={row.get("aux_outcome_loss", 0.0):.4f} '
+                  f'sat={row.get("disc_sat_frac", 0.0):.3f} vpub={row["vpub_loss"]:.4f} vpriv={row["vpriv_loss"]:.4f} '
                   f'grp_ce={row["grp_ce"]:.4f} bkt[{bk}] lrn={row["learner_frac"]:.2f} '
                   f'anc_lrn={row["anchor_learner_frac"]:.2f} anc_eps={tot["anchor_eps"]} anc_r={row["anchor_r_mean"]:+.3f} '
                   f'opp={row["opp_snapshot_it"]} pool={len(pool.items)} ls={row["loss_scale"]:.0f} '
@@ -1644,16 +2072,22 @@ def main():
     print(f'{TAG} late-game contexts: {late_summary}', flush=True)
     lineage = provenance['lineage']
     lineage['cumulative_lineage_train_sec'] = round(lineage['parent_cumulative_train_sec'] + train_sec, 1)
+    _actor_is_v7 = is_v7_actor_params(actor_p)
     _actor_is_moe = isinstance(actor_p, dict) and 'moe_router' in actor_p
     _actor_owns_aux = isinstance(actor_p, dict) and 'aux_def' in actor_p
+    _arm = 'B++v7' if _actor_is_v7 else ('B++v6-moe' if _actor_is_moe else ('B++v4/v5' if _actor_owns_aux else 'B++v2'))
+    if is_oracle_run:
+        _arm = 'B++v7-ORACLE' if _actor_is_v7 else 'B++v6-ORACLE'
     report = {
-        'arm': 'B++v6-moe' if _actor_is_moe else ('B++v4/v5' if _actor_owns_aux else 'B++v2'),
+        'arm': _arm,
         'arm_name': ARM_NAME, 'trainer_script': 'phase2d_arm_bplusplus_v2.py', 'args': {k: v for k, v in vars(args).items() if k != 'anchor_fn'},
         'features': {
             'obs_version': args.obs_version, 'tile_channels': n_tc, 'glob_dim': n_gd,
-            'actor_arch': infer_arch_v2(actor_p),
-            'river_attn': {'tokens': RIVER_TOKENS, 'tok_dim': RIVER_TOK_DIM, 'heads': args.attn_heads,
-                           'd_k': args.attn_dk, 'rel_ids': NUM_REL_IDS, 'equivariant_actor': True},
+            'actor_arch': arch_desc,
+            'river_attn': {'tokens': RIVER_TOKENS, 'tok_dim': RIVER_TOK_DIM,
+                           'heads': arch_desc.get('river_heads', args.attn_heads),
+                           'd_k': arch_desc.get('river_dk', args.attn_dk),
+                           'rel_ids': NUM_REL_IDS, 'equivariant_actor': True},
             'traj_tile_storage': 'float16', 'traj_tok_storage': 'float16 feat / int8 tile id / bool valid',
             'sym18': not args.disable_sym18, 'pfsp': not args.disable_pfsp,
             'anchor': {'enabled': bool(fns['use_anchor']), 'path': args.anchor_params, 'kind': anc_desc,
@@ -1673,6 +2107,10 @@ def main():
                                          'applies_to': 'collect (all seats), side_run, periodic eval (our seat)',
                                          'telemetry_basis': 'advance_or_tenpai on the raw legal mask'},
             'resume': resume_info, 'save_every_sec': args.save_every_sec,
+            'omniscient_critic': bool(args.use_omniscient_critic),
+            'omniscient_critic_inputs': ({'oc_tile_ch': ORACLE_CRITIC_TILE_CH, 'oc_glob_dim': ORACLE_CRITIC_GLOB_DIM,
+                                          'critic': 'tile' if args.use_tile_critic else 'mlp_pooled',
+                                          'actor_public': True} if args.use_omniscient_critic else None),
         },
         'jax_version': jax.__version__,
         'jax_devices': [str(d) for d in jax.devices()],
@@ -1684,6 +2122,11 @@ def main():
         'final': final, 'eval_checkpoints': evals_log, 'history': history,
         'provenance': provenance,
     }
+    if is_oracle_run:
+        report = {'IS_ORACLE_CHEAT_MODEL': True,
+                  'ORACLE_WARNING': 'OMNISCIENT v7_oracle actor (opponent hands, waits, wall draw order, ura/kan dora). '
+                                    'Not a fair model: never compare with fair results or deploy.',
+                  'oracle_marker_key': ORACLE_MARKER_KEY, **report}
     (out_dir / 'phase2d_arm_bplusplus_v2_report.json').write_text(json.dumps(report, indent=2))
     print(f'{TAG} DONE -> {out_dir}/phase2d_arm_bplusplus_v2_report.json', flush=True)
 

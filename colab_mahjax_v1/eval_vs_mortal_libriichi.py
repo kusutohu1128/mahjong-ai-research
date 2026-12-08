@@ -83,12 +83,15 @@ from fast_mahjax import (  # noqa: E402
     FAST_GLOB_DIM_V4,
     FAST_GLOB_DIM_V5,
     FAST_GLOB_DIM_V6,
+    FAST_GLOB_DIM_V7,
     FAST_TILE_CHANNELS,
     FAST_TILE_CHANNELS_V2,
     FAST_TILE_CHANNELS_V3,
     FAST_TILE_CHANNELS_V4,
     FAST_TILE_CHANNELS_V5,
     FAST_TILE_CHANNELS_V6,
+    FAST_TILE_CHANNELS_V7,
+    apply_drop_greedy_ukeire,
     dora_indicator_to_dora,
     fast_observe,
     fast_observe_river_tokens,
@@ -97,6 +100,7 @@ from fast_mahjax import (  # noqa: E402
     fast_observe_v4,
     fast_observe_v5,
     fast_observe_v6,
+    fast_observe_v7,
     load_shanten_cache_flat,
 )
 from phase2_ab_trainer import actor_apply, masked_logits  # noqa: E402
@@ -104,9 +108,12 @@ from phase2b_arm_bplus import obs_dims_of  # noqa: E402
 from phase2d_arm_bplusplus_v2 import (  # noqa: E402  (B++ v2 / v3 attn, any size)
     actor_apply_v2, actor_trunk_v2, attn_obs_dims_of, aux_def_apply_v2, count_params, infer_arch_v2, is_attn_params)
 from phase3_v4_modules import actor_apply_v4, actor_trunk_v4, is_v4_actor_params  # noqa: E402  (B++ v4 def-gated actor)
+from phase4_v7_modules import actor_trunk_v7, infer_arch_v7, is_v7_actor_params  # noqa: E402  (HakuZero-v7 Transformer)
 from risk_decode import apply_deal_in_risk  # noqa: E402  (shared with the trainer and the ladder)
 from call_shanten import GUARD_MODES, apply_call_shanten_guard, call_shanten_table  # noqa: E402
 from provenance_meta import git_provenance, mahjax_provenance, module_sha256s  # noqa: E402
+from oracle_omniscient import (FAST_GLOB_DIM_ORACLE, FAST_TILE_CHANNELS_ORACLE, ORACLE_MARKER_KEY,  # noqa: E402
+                               ORACLE_OBS_VERSION, OracleCheckpointError, is_oracle_actor_params)
 
 TAG = '[MJX-vs-MORTAL]'
 NUM_ACTIONS = int(Action.NUM_ACTION)  # 87
@@ -121,7 +128,18 @@ OBS_VERSIONS = {
     'v4': (fast_observe_v4, FAST_TILE_CHANNELS_V4, FAST_GLOB_DIM_V4),  # v3 tile + 8 open-yaku glob dims
     'v5': (fast_observe_v5, FAST_TILE_CHANNELS_V5, FAST_GLOB_DIM_V5),  # v4 + 8 tenpai-wait/yaku/call/rank glob dims
     'v6': (fast_observe_v6, FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6),  # v5 + 8 call-shanten glob dims
+    'v7': (fast_observe_v7, FAST_TILE_CHANNELS_V7, FAST_GLOB_DIM_V7),  # 63 tile ch + 76 glob dims
 }
+
+
+def _oracle_obs_unavailable(st, sc):
+    raise OracleCheckpointError('v7_oracle features need opponents\' hands, the wall and ura-dora, which the mjai / '
+                                'libriichi bridge never has (state_from_pub fills them with defaults)')
+
+
+# Recognised ONLY so an oracle checkpoint is identified by its dims and refused with a clear message; its obs fn
+# raises instead of silently computing "oracle" features from the default (zero) hidden fields of state_from_pub.
+OBS_VERSIONS[ORACLE_OBS_VERSION] = (_oracle_obs_unavailable, FAST_TILE_CHANNELS_ORACLE, FAST_GLOB_DIM_ORACLE)
 OBS_BY_DIMS = {(tc, gd): name for name, (_, tc, gd) in OBS_VERSIONS.items()}
 
 # Mahjax encodings (read from mahjax itself so the bridge can never drift from the env)
@@ -588,7 +606,8 @@ class MahjaxPolicy:
 
     def __init__(self, actor_params_path: str, aux_def_critic_path: str = '',
                  risk_alpha: float = 0.0, risk_alpha_sh1: float = -1.0,
-                 risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0, call_shanten_guard: str = 'off'):
+                 risk_alpha_tenpai: float = 0.0, risk_threat_thresh: float = 0.0, call_shanten_guard: str = 'off',
+                 drop_greedy_ukeire: bool = False, allow_oracle_eval: bool = False):
         if call_shanten_guard not in GUARD_MODES:
             raise ValueError(f'--call-shanten-guard must be one of {GUARD_MODES}')
         self.call_shanten_guard = call_shanten_guard
@@ -596,10 +615,30 @@ class MahjaxPolicy:
         self.guard_changed = 0  # ... whose argmax the guard changed
         with open(actor_params_path, 'rb') as f:
             raw = pickle.load(f)
+        if is_oracle_actor_params(raw):
+            # libriichi / mjai (Mortal arena, parity self-test, RiichiLab) only ever carries PUBLIC events: the
+            # opponents' hands, the wall order and ura-dora the oracle actor was trained on do not exist here, so it
+            # can never be evaluated faithfully through this bridge -- with or without --allow-oracle-eval.
+            if not allow_oracle_eval:
+                raise OracleCheckpointError(
+                    f'{actor_params_path}: OMNISCIENT {ORACLE_OBS_VERSION} checkpoint (key {ORACLE_MARKER_KEY!r}) refused. '
+                    f'This is a cheat model, not a fair bot. Pass --allow-oracle-eval only to acknowledge it (the '
+                    f'libriichi bridge will still refuse: see below).')
+            raise OracleCheckpointError(
+                f'{actor_params_path}: --allow-oracle-eval acknowledged, but the libriichi / mjai bridge cannot evaluate '
+                f'an OMNISCIENT {ORACLE_OBS_VERSION} actor: mjai exposes no opponent hands, wall order or ura-dora, so '
+                f'its oracle input channels cannot be computed. Evaluate it ONLY in the internal Mahjax arena, i.e. the '
+                f'periodic / final duplicate evaluation inside phase2d_arm_bplusplus_v2.py --obs-version '
+                f'{ORACLE_OBS_VERSION} (build_eval), whose report is flagged IS_ORACLE_CHEAT_MODEL.')
         self.params = jax.tree_util.tree_map(lambda x: jnp.asarray(x), raw)
+        has_drop_marker = isinstance(self.params, dict) and ('drop_greedy_ukeire_marker' in self.params)
+        if drop_greedy_ukeire and not has_drop_marker:
+            print(f'{TAG} WARNING: --drop-greedy-ukeire forced on checkpoint {actor_params_path} '
+                  f'that has no drop_greedy_ukeire_marker (train/eval feature mismatch)', flush=True)
+        self.drop_greedy_ukeire = bool(drop_greedy_ukeire) or has_drop_marker
         self.aux_def_params = None
         if risk_alpha > 0.0 or risk_alpha_tenpai > 0.0:
-            if is_v4_actor_params(self.params):
+            if is_v4_actor_params(self.params) or is_v7_actor_params(self.params):
                 self.aux_def_params = self.params['aux_def']
             elif aux_def_critic_path:
                 with open(aux_def_critic_path, 'rb') as f:
@@ -607,13 +646,12 @@ class MahjaxPolicy:
                 # Load ONLY the public-input aux_def head (never any privileged critic weights)
                 self.aux_def_params = jax.tree_util.tree_map(lambda x: jnp.asarray(x), raw_c['aux_def'])
             else:
-                raise ValueError('--risk-alpha requires v4 actor or --aux-def-critic-params')
+                raise ValueError('--risk-alpha requires v4/v7 actor or --aux-def-critic-params')
         self.risk_alpha = float(risk_alpha)
         self.risk_alpha_tenpai = float(risk_alpha_tenpai)
         self.risk_threat_thresh = float(risk_threat_thresh)
-        # Arm B++ v2/v3 river cross-attention checkpoints carry a 'river_attn' subtree; everything else is the
-        # v1/v2/v3 MLP actor. Obs version AND (d_model, n_blocks, hidden, attn_heads, attn_dk) come from param shapes
-        # (actor_apply_v2 is shape-driven, so an 820k v2 and a 2.2M v3/v4 checkpoint load through the same path).
+        # Arm B++ v2/v3/v4/v7 checkpoints carry a 'river_attn' subtree; everything else is v1/v2/v3 MLP actor.
+        self.is_v7 = is_v7_actor_params(self.params)
         self.is_attn = is_attn_params(self.params)
         dims = attn_obs_dims_of(self.params) if self.is_attn else obs_dims_of(self.params)
         if dims not in OBS_BY_DIMS:
@@ -621,15 +659,18 @@ class MahjaxPolicy:
         self.obs_version = OBS_BY_DIMS[dims]
         self.dims = dims
         self.n_params = count_params(self.params)
-        self.arch = infer_arch_v2(self.params) if self.is_attn else {'obs_version': self.obs_version, 'mlp_actor': True}
+        self.arch = (infer_arch_v7(self.params) if self.is_v7
+                     else (infer_arch_v2(self.params) if self.is_attn else {'obs_version': self.obs_version, 'mlp_actor': True}))
         obs1 = OBS_VERSIONS[self.obs_version][0]
         self.obs1 = obs1
         need_sc = self.obs_version != 'v1' or call_shanten_guard != 'off'
         self.sc = load_shanten_cache_flat() if need_sc else jnp.zeros((9,), jnp.uint32)
         guard = call_shanten_guard
 
+        is_v7 = self.is_v7
         is_attn = self.is_attn
         is_v4 = is_v4_actor_params(self.params)
+        drop_uk = self.drop_greedy_ukeire
         use_risk = self.aux_def_params is not None
         aux_def_p = self.aux_def_params
         r_alpha = float(risk_alpha)
@@ -639,8 +680,14 @@ class MahjaxPolicy:
 
         def _decide(params, pub, sc):
             tf, gf = jax.vmap(lambda p: obs1(state_from_pub(p), sc))(pub)
+            if drop_uk:
+                tf = apply_drop_greedy_ukeire(tf)
             z_ten = z_deal = None
-            if is_v4:
+            if is_v7:
+                tok, tid, tv = jax.vmap(lambda p: fast_observe_river_tokens(state_from_pub(p)))(pub)
+                logits, _, _, _, z_ten, z_deal, _ = actor_trunk_v7(
+                    params, tf, gf, tok, tid, tv, compute_dtype=jnp.float32)
+            elif is_v4:
                 tok, tid, tv = jax.vmap(lambda p: fast_observe_river_tokens(state_from_pub(p)))(pub)
                 logits, _, _, _, z_ten, z_deal = actor_trunk_v4(params, tf, gf, tok, tid, tv)
             elif is_attn:
@@ -1467,6 +1514,12 @@ def parse_args():
     ap.add_argument('--call-shanten-guard', choices=GUARD_MODES, default='off',
                     help='mask PON/CHI/OPEN_KAN that do not lower shanten at nodes where PASS is legal '
                          '(advance_or_tenpai also keeps tenpai-preserving calls from tenpai); see call_shanten.py')
+    ap.add_argument('--drop-greedy-ukeire', action='store_true',
+                    help='zero out TC_UKEIRE (40) & TC_MAX_UKEIRE_MIN_SHANTEN (41) before actor inference')
+    ap.add_argument('--allow-oracle-eval', action='store_true',
+                    help='acknowledge an OMNISCIENT v7_oracle checkpoint. The libriichi / mjai bridge still refuses it '
+                         '(no hidden information in mjai); the refusal is recorded in --out-json with '
+                         'IS_ORACLE_CHEAT_MODEL=true. Oracle actors are evaluated only inside the phase2d trainer.')
     return ap.parse_args()
 
 
@@ -1485,11 +1538,20 @@ def main():
     print(f'{TAG} python={platform.python_version()} jax={jax.__version__} devices={jax.devices()} '
           f'cpus={os.cpu_count()}', flush=True)
 
-    policy = MahjaxPolicy(args.actor_params, aux_def_critic_path=args.aux_def_critic_params,
-                          risk_alpha=args.risk_alpha, risk_alpha_sh1=args.risk_alpha_sh1,
-                          risk_alpha_tenpai=args.risk_alpha_tenpai,
-                          risk_threat_thresh=args.risk_threat_thresh,
-                          call_shanten_guard=args.call_shanten_guard)
+    try:
+        policy = MahjaxPolicy(args.actor_params, aux_def_critic_path=args.aux_def_critic_params,
+                              risk_alpha=args.risk_alpha, risk_alpha_sh1=args.risk_alpha_sh1,
+                              risk_alpha_tenpai=args.risk_alpha_tenpai,
+                              risk_threat_thresh=args.risk_threat_thresh,
+                              call_shanten_guard=args.call_shanten_guard,
+                              drop_greedy_ukeire=args.drop_greedy_ukeire,
+                              allow_oracle_eval=args.allow_oracle_eval)
+    except OracleCheckpointError as e:
+        out.write_text(json.dumps({
+            'IS_ORACLE_CHEAT_MODEL': True, 'refused': True, 'reason': str(e), 'args': vars(args),
+            'actor': {'path': args.actor_params, 'sha256': sha256_file(args.actor_params)}}, indent=2))
+        print(f'{TAG} REFUSED: {e}', flush=True)
+        raise
     print(f'{TAG} call_shanten_guard={args.call_shanten_guard}', flush=True)
     print(f'{TAG} actor={args.actor_params} obs_version={policy.obs_version} dims(tile_ch, glob)={policy.dims} '
           f'river_attn={policy.is_attn} arch={policy.arch} params={policy.n_params:,}', flush=True)

@@ -24,6 +24,7 @@ ANCHOR_PARAMS = BASE_DIR / "phase2b_bplus_1800s" / "actor_params_Bplus.pkl"  # f
 # trainer defaults (phase2d_arm_bplusplus_v2.parse_args); LEGACY_ARCH = the config the untagged cache was built for
 TRAINER_DEFAULTS = {"obs_version": "v4", "d_model": 128, "n_blocks": 6, "hidden": 256, "attn_heads": 4, "attn_dk": 16}
 LEGACY_ARCH = {**TRAINER_DEFAULTS, "obs_version": "v3"}
+ORACLE_OBS_VERSION = "v7_oracle"  # == oracle_omniscient.ORACLE_OBS_VERSION (OMNISCIENT cheat experiment)
 RESUME_FILES = ("actor_params_Bplusplus_v2.pkl", "critic_params_Bplusplus_v2.pkl", "grp_params_Bplusplus_v2.pkl",
                 "grp_target_params_Bplusplus_v2.pkl")
 
@@ -37,13 +38,31 @@ def arch_from_extra_args(extra):
     return vars(known)
 
 
+def v7_arch_from_extra_args(extra):
+    """{'v7_n_blocks', 'v7_ffn_dim'} when --use-v7-actor is among the extra args (trainer defaults 5 / 288), else None."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--use-v7-actor", action="store_true")
+    p.add_argument("--v7-n-blocks", type=int, default=5)
+    p.add_argument("--v7-ffn-dim", type=int, default=288)
+    known, _ = p.parse_known_args(list(extra))
+    return {"v7_n_blocks": known.v7_n_blocks, "v7_ffn_dim": known.v7_ffn_dim} if known.use_v7_actor else None
+
+
+def is_oracle_extra_args(extra):
+    return arch_from_extra_args(extra)["obs_version"] == ORACLE_OBS_VERSION
+
+
 def cache_tag_for(tag, extra):
     if tag != "auto":
         return tag
     a = arch_from_extra_args(extra)
-    if a == LEGACY_ARCH:
+    v7 = v7_arch_from_extra_args(extra)
+    if a == LEGACY_ARCH and v7 is None:
         return ""
-    return f"{a['obs_version']}_d{a['d_model']}x{a['n_blocks']}_h{a['hidden']}_a{a['attn_heads']}x{a['attn_dk']}"
+    base = f"{a['obs_version']}_d{a['d_model']}x{a['n_blocks']}_h{a['hidden']}_a{a['attn_heads']}x{a['attn_dk']}"
+    if v7 is not None:  # the v7 Tile-Transformer ignores --n-blocks; its depth / FFN width come from --v7-*
+        base += f"_v7tx{v7['v7_n_blocks']}f{v7['v7_ffn_dim']}"
+    return base
 
 
 def run(cmd, input_text=None, timeout=1800):
@@ -71,6 +90,7 @@ def main():
     ap.add_argument("--train-seconds", type=int, default=600)
     ap.add_argument("--eval-seeds", type=int, default=32)
     ap.add_argument("--gpu", default="T4", help="Primary GPU (falls back to T4 if L4 fails)")
+    ap.add_argument("--no-gpu-fallback", action="store_true", help="Require exact --gpu without falling back to smaller GPUs")
     ap.add_argument("--out-subdir", default="phase2d_bplusplus_v2_600s")
     ap.add_argument("--bplus-params", default=str(CHAMPION_PARAMS), help="previous champion (head-to-head eval)")
     ap.add_argument("--anchor-params", default=str(ANCHOR_PARAMS), help="frozen call-style anchor opponent")
@@ -84,6 +104,12 @@ def main():
     ap.add_argument("--extra-args", nargs=argparse.REMAINDER, default=[])
     args = ap.parse_args()
 
+    if is_oracle_extra_args(args.extra_args):
+        # Keep OMNISCIENT cheat checkpoints out of fair-looking result directories.
+        if "oracle" not in args.out_subdir.lower():
+            raise ValueError(f"--extra-args --obs-version {ORACLE_OBS_VERSION} requires an --out-subdir containing 'oracle' "
+                             f"(got {args.out_subdir!r})")
+        print(f"[LAUNCH] !!! OMNISCIENT ORACLE CHEAT RUN ({ORACLE_OBS_VERSION}) -> {args.out_subdir} !!!", flush=True)
     out_dir = BASE_DIR / args.out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     resume_files = []
@@ -95,7 +121,9 @@ def main():
             elif fname != "grp_target_params_Bplusplus_v2.pkl":  # grp_target is optional (falls back to grp)
                 raise FileNotFoundError(f"--resume-dir {rd}: required checkpoint {fname} missing")
         print(f"[LAUNCH] resume from {rd}: {[p.name for p in resume_files]}", flush=True)
-    if args.gpu == "A100":
+    if args.no_gpu_fallback:
+        gpu_order = [args.gpu]
+    elif args.gpu == "A100":
         gpu_order = ["A100", "L4", "T4"]
     elif args.gpu == "L4":
         gpu_order = ["L4", "T4"]
@@ -137,6 +165,8 @@ def main():
             "phase2d_arm_bplusplus_v2.py",
             "phase3_v4_modules.py",
             "phase3_moe_modules.py",
+            "phase4_v7_modules.py",
+            "oracle_omniscient.py",
             "crn_branch_module.py",
             "risk_decode.py",
             "call_shanten.py",

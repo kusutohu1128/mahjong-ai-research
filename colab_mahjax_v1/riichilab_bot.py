@@ -88,6 +88,7 @@ from eval_vs_mortal_libriichi import (  # noqa: E402  (battle-tested bridge piec
     sha256_file,
 )
 from call_shanten import GUARD_MODES  # noqa: E402
+from oracle_omniscient import assert_not_oracle_params  # noqa: E402
 from provenance_meta import git_provenance, mahjax_provenance, module_sha256s  # noqa: E402
 
 TAG = '[RIICHILAB]'
@@ -184,6 +185,13 @@ class MahjaxRiichiEnvAgent:
                  aux_def_critic_params: str = '', policy: MahjaxPolicy | None = None, warmup: bool = True,
                  log=None):
         self.log = log or (lambda msg: print(f'{TAG} {msg}', flush=True))
+        # UNCONDITIONAL: an omniscient (v7_oracle) cheat checkpoint must never play on RiichiLab / riichienv.
+        if policy is None and actor_params:
+            import pickle
+            with open(actor_params, 'rb') as f:
+                assert_not_oracle_params(pickle.load(f), f'riichilab_bot ({actor_params})')
+        if policy is not None:
+            assert_not_oracle_params(policy.params, 'riichilab_bot (prebuilt MahjaxPolicy)')
         if policy is None:
             if call_shanten_guard not in GUARD_MODES:
                 raise ValueError(f'--call-shanten-guard must be one of {GUARD_MODES}')

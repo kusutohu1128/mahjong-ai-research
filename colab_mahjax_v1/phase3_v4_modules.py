@@ -151,15 +151,20 @@ def split_priv_tile_glob(s_priv):
     return sp_tile, sp_glob
 
 
-def init_tile_critic(key, hidden=384, d_model=192, tile_w=128, width=256):
-    """Exact 18x-invariant Privileged Critic aligning actor tile repr x (34,D) with sp_tile (34,7)."""
+def init_tile_critic(key, hidden=384, d_model=192, tile_w=128, width=256, oc_tile_ch=0, oc_glob_dim=0):
+    """Exact 18x-invariant Privileged Critic aligning actor tile repr x (34,D) with sp_tile (34,7).
+
+    ``oc_tile_ch`` / ``oc_glob_dim`` > 0 (--use-omniscient-critic): the per-tile input also takes the oracle tile
+    channels ``oc_tf`` (34, oc_tile_ch) and the global input the oracle glob dims ``oc_gf`` (oc_glob_dim,). The
+    default 0 / 0 tree is the pre-existing one (same keys, shapes and PRNG draws)."""
     ks = jax.random.split(key, 6)
+    n_glob = hidden + 2 * tile_w + PRIV_GLOB_DIM + int(oc_glob_dim)
     return {
-        't1': _dense_init(ks[0], d_model + PRIV_TILE_CH, tile_w),
+        't1': _dense_init(ks[0], d_model + PRIV_TILE_CH + int(oc_tile_ch), tile_w),
         't2': _dense_init(ks[1], tile_w, tile_w),
         'ln_t': _ln_init(tile_w),
-        'ln_c': _ln_init(hidden + 2 * tile_w + PRIV_GLOB_DIM),
-        'fc1': _dense_init(ks[2], hidden + 2 * tile_w + PRIV_GLOB_DIM, width),
+        'ln_c': _ln_init(n_glob),
+        'fc1': _dense_init(ks[2], n_glob, width),
         'fc2': _dense_init(ks[3], width, width),
         'out': _dense_init(ks[4], width, 1, scale=0.01),
     }
@@ -169,14 +174,38 @@ def is_tile_critic_params(cp) -> bool:
     return isinstance(cp, dict) and 't1' in cp and 't2' in cp and 'fc1' in cp
 
 
-def tile_critic_apply(cp, h, x, s_priv):
-    """V_priv(stop_grad(h), stop_grad(x), s_priv) -> (B,) f32. Strictly 18x-invariant."""
+def tile_critic_oc_dims(cp, d_model, hidden):
+    """(oc_tile_ch, oc_glob_dim) a tile-critic tree was built for (read from its shapes; 0 / 0 = legacy)."""
+    tile_w = int(cp['t2']['w'].shape[0])
+    return (int(cp['t1']['w'].shape[0]) - int(d_model) - PRIV_TILE_CH,
+            int(cp['fc1']['w'].shape[0]) - int(hidden) - 2 * tile_w - PRIV_GLOB_DIM)
+
+
+def tile_critic_apply(cp, h, x, s_priv, oc_tf=None, oc_gf=None):
+    """V_priv(stop_grad(h), stop_grad(x), s_priv[, oc_tf, oc_gf]) -> (B,) f32. Strictly 18x-invariant.
+
+    h / x are stop_gradient-ed HERE as well (idempotent with the trainer's own stop_gradient), so no critic loss
+    -- in particular nothing coming from the training-only oracle inputs ``oc_tf`` (B,34,C_oc) [18x-equivariant] /
+    ``oc_gf`` (B,G_oc) [18x-invariant] -- can ever reach the actor parameters. ``oc_*`` must be given iff the tree
+    was built with oc_tile_ch / oc_glob_dim > 0 (shape-checked)."""
+    h, x = jax.lax.stop_gradient(h), jax.lax.stop_gradient(x)
+    n_oc_t, n_oc_g = tile_critic_oc_dims(cp, x.shape[-1], h.shape[-1])
+    got_t = 0 if oc_tf is None else int(oc_tf.shape[-1])
+    got_g = 0 if oc_gf is None else int(oc_gf.shape[-1])
+    assert (got_t, got_g) == (n_oc_t, n_oc_g), (
+        f'tile critic built for oracle critic inputs ({n_oc_t}, {n_oc_g}) but got ({got_t}, {got_g})')
     sp_tile, sp_glob = split_priv_tile_glob(s_priv)
-    tx = jnp.concatenate([x.astype(F32), sp_tile.astype(F32)], axis=-1)  # (B,34,D+7)
+    t_parts = [x.astype(F32), sp_tile.astype(F32)]
+    if n_oc_t > 0:
+        t_parts.append(oc_tf.astype(F32))
+    tx = jnp.concatenate(t_parts, axis=-1)  # (B,34,D+7[+C_oc])
     tz = _gelu(_dense16(cp['t1'], tx))
     tz = _ln(cp['ln_t'], _gelu(_dense16(cp['t2'], tz)))  # (B,34,tile_w)
     pooled = jnp.concatenate([tz.mean(1), tz.max(1)], axis=-1)  # (B, 2*tile_w) 18x-invariant
-    inp = _ln(cp['ln_c'], jnp.concatenate([h.astype(F32), pooled, sp_glob.astype(F32)], axis=-1))
+    g_parts = [h.astype(F32), pooled, sp_glob.astype(F32)]
+    if n_oc_g > 0:
+        g_parts.append(oc_gf.astype(F32))
+    inp = _ln(cp['ln_c'], jnp.concatenate(g_parts, axis=-1))
     c = _gelu(_dense16(cp['fc1'], inp))
     c = _gelu(_dense16(cp['fc2'], c))
     return (c @ cp['out']['w'] + cp['out']['b'])[:, 0]

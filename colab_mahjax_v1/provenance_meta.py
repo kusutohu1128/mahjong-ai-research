@@ -20,7 +20,7 @@ CRITIC_CKPT = 'critic_params_Bplusplus_v2.pkl'
 TRAIN_REPORT = 'phase2d_arm_bplusplus_v2_report.json'
 # Core modules whose code changes alter observations, decoding or training even when the entry script is unchanged.
 CORE_MODULES = ('fast_mahjax.py', 'risk_decode.py', 'call_shanten.py', 'phase3_v4_modules.py',
-                'phase2d_arm_bplusplus_v2.py')
+                'phase4_v7_modules.py', 'phase2d_arm_bplusplus_v2.py', 'oracle_omniscient.py')
 
 
 def sha256_file(path) -> str | None:

@@ -300,6 +300,18 @@ def step_skip_forced(env, state, action, key, max_skip: int = 16):
     return st, acc
 
 
+def step_single(env, state, action, key):
+    """``env.step`` WITHOUT auto-playing forced (exactly-one-legal-action) nodes: the opt-in replacement for
+    :func:`step_skip_forced` (trainer ``--no-skip-forced``). Same ``(state, rewards (4,) float32)`` contract; the
+    first transition is bit-identical to ``step_skip_forced`` (same ``k0`` key split), but any following forced
+    node is returned to the caller, which plays it as an ordinary step (the policy's masked sample of a
+    one-legal-action node IS that action) and treats it as a GAE pass-through (w = 0). Under ``vmap`` this avoids the
+    ``while_loop`` that executes ``env.step`` for every row as long as ANY row is still forced."""
+    k0, _ = jax.random.split(key)
+    st = env.step(state, action, k0)
+    return st, st.rewards.astype(jnp.float32)
+
+
 # --------------------------------------------------------------------------------------
 # 5. context-seeded single-round init
 # --------------------------------------------------------------------------------------
@@ -734,19 +746,8 @@ def kabe_features(tiles_seen: jnp.ndarray, threshold) -> jnp.ndarray:
     return jnp.concatenate([k, jnp.zeros((7,), bool)])
 
 
-def shanten_discard_ukeire(hand34: jnp.ndarray, tiles_seen: jnp.ndarray, shanten_cache: jnp.ndarray):
-    """Exact suit-decomposed shanten / discard-shanten / ukeire.
-
-    Returns ``(cur (), after (34,), ukeire (34,))``: ``cur``/``after`` identical to
-    :func:`shanten_and_discard_shanten`; ``ukeire[t]`` = sum over u with
-    ``Shanten.number(hand - t + u) < Shanten.number(hand - t)`` of ``max(0, 4 - tiles_seen[u])``
-    (meaningful for held t only). Draw u only changes u's block code by ``+5**(8-r)``; pairs whose
-    post-discard count of u is already 4 are masked (no base-5 carry). Cost: 4 + 34 + 34*34 row
-    gathers into the per-suit cache (no 136-tile recompute). The normal-hand min over the 70 meld
-    allocations is factorised as a min-plus convolution over blocks: the 1-2 blocks that do NOT change
-    with u are pre-convolved per (t, suit(u)), so each (t, u) pair costs one 10-term min instead of
-    70 x 4 gathers. Seven-pairs / thirteen-orphans are updated incrementally from hand - t.
-    """
+def _shanten_discard_ukeire_core(hand34: jnp.ndarray, tiles_seen: jnp.ndarray, shanten_cache: jnp.ndarray):
+    """Exact suit-decomposed shanten / discard-shanten / ukeire / improve-mask / rem."""
     cache = shanten_cache.reshape(-1)
     h = jnp.asarray(hand34).astype(jnp.int32)
     n = jnp.sum(h)
@@ -805,23 +806,34 @@ def shanten_discard_ukeire(hand34: jnp.ndarray, tiles_seen: jnp.ndarray, shanten
     improves = can_add & (sh_tu < after[:, None])
     rem = jnp.maximum(0.0, 4.0 - jnp.asarray(tiles_seen, jnp.float32))
     ukeire = (improves.astype(jnp.float32) * rem[None, :]).sum(1)
-    return cur.astype(jnp.int32), after.astype(jnp.int32), ukeire
+    return cur.astype(jnp.int32), after.astype(jnp.int32), ukeire, improves, rem
 
 
-def fast_observe_v3(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """``fast_observe_v2`` + public defense + ukeire features. Still public / leak-free.
+def shanten_discard_ukeire(hand34: jnp.ndarray, tiles_seen: jnp.ndarray, shanten_cache: jnp.ndarray):
+    """Exact suit-decomposed shanten / discard-shanten / ukeire.
 
-    Returns ``(tile_feat (34, FAST_TILE_CHANNELS_V3), glob_feat (FAST_GLOB_DIM_V3,))`` float32;
-    ``tile_feat[:, :20]`` / ``glob_feat`` are bit-identical to ``fast_observe_v2``. Shanten is
-    computed ONCE (shared by the v2 channels and ukeire).
+    Returns ``(cur (), after (34,), ukeire (34,))``: ``cur``/``after`` identical to
+    :func:`shanten_and_discard_shanten`; ``ukeire[t]`` = sum over u with
+    ``Shanten.number(hand - t + u) < Shanten.number(hand - t)`` of ``max(0, 4 - tiles_seen[u])``
+    (meaningful for held t only). Draw u only changes u's block code by ``+5**(8-r)``; pairs whose
+    post-discard count of u is already 4 are masked (no base-5 carry). Cost: 4 + 34 + 34*34 row
+    gathers into the per-suit cache (no 136-tile recompute). The normal-hand min over the 70 meld
+    allocations is factorised as a min-plus convolution over blocks: the 1-2 blocks that do NOT change
+    with u are pre-convolved per (t, suit(u)), so each (t, u) pair costs one 10-term min instead of
+    70 x 4 gathers. Seven-pairs / thirteen-orphans are updated incrementally from hand - t.
     """
+    cur, after, ukeire, _, _ = _shanten_discard_ukeire_core(hand34, tiles_seen, shanten_cache)
+    return cur, after, ukeire
+
+
+def _fast_observe_v3_core(state, shanten_cache):
     tile_feat, glob_feat = fast_observe(state)
     c_p = state.current_player.astype(jnp.int32)
     hand = state.players.hand[c_p].astype(jnp.int32)
     is_dn, legal34 = own_legal_discard_types(state)
     tiles_seen = jnp.round(tile_feat[:, TC_SEEN] * 4.0)
 
-    cur, after, ukeire = shanten_discard_ukeire(hand, tiles_seen, shanten_cache)
+    cur, after, ukeire, improves, rem = _shanten_discard_ukeire_core(hand, tiles_seen, shanten_cache)
     legal = (hand > 0) & is_dn & legal34
     best = jnp.min(jnp.where(legal, after, _INT_BIG))
     delta = jnp.where(legal, cur - after, 0).astype(jnp.float32)  # == fast_discard_shanten
@@ -851,6 +863,17 @@ def fast_observe_v3(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
         axis=1,
     ).astype(jnp.float32)
     glob_feat = jnp.concatenate([glob_feat, (cur.astype(jnp.float32) / SHANTEN_NORM)[None]]).astype(jnp.float32)
+    return tile_feat, glob_feat, after, ukeire, improves, rem, legal
+
+
+def fast_observe_v3(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v2`` + public defense + ukeire features. Still public / leak-free.
+
+    Returns ``(tile_feat (34, FAST_TILE_CHANNELS_V3), glob_feat (FAST_GLOB_DIM_V3,))`` float32;
+    ``tile_feat[:, :20]`` / ``glob_feat`` are bit-identical to ``fast_observe_v2``. Shanten is
+    computed ONCE (shared by the v2 channels and ukeire).
+    """
+    tile_feat, glob_feat, _, _, _, _, _ = _fast_observe_v3_core(state, shanten_cache)
     return tile_feat, glob_feat
 
 
@@ -1112,9 +1135,8 @@ FAST_TILE_CHANNELS_V5 = FAST_TILE_CHANNELS_V4  # 42
 FAST_GLOB_DIM_V5 = 60
 
 
-def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """``fast_observe_v4`` + 8 strictly 18x-invariant rule features for riichi/dama/call/rank decisions."""
-    tile_feat, gf4 = fast_observe_v4(state, shanten_cache)
+def _v5_extra_features(state, tile_feat: jnp.ndarray, gf4: jnp.ndarray) -> jnp.ndarray:
+    """(8,) float32 v5 glob extension for ``state.current_player``."""
     rs = state.round_state
     pl = state.players
     c_p = state.current_player.astype(jnp.int32)
@@ -1163,7 +1185,7 @@ def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
     rank_norm = n_ahead / 3.0
     gap_4th = jnp.clip((own_sc - jnp.min(scores)) / 200.0, 0.0, 2.0)
 
-    extra = jnp.stack([
+    return jnp.stack([
         f32(is_tenpai),
         jnp.clip(live_waits / 12.0, 0.0, 2.0),
         f32(good_wait),
@@ -1173,7 +1195,12 @@ def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
         rank_norm,
         gap_4th,
     ]).astype(jnp.float32)
-    return tile_feat, jnp.concatenate([gf4, extra]).astype(jnp.float32)
+
+
+def fast_observe_v5(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v4`` + 8 strictly 18x-invariant rule features for riichi/dama/call/rank decisions."""
+    tile_feat, gf4 = fast_observe_v4(state, shanten_cache)
+    return tile_feat, jnp.concatenate([gf4, _v5_extra_features(state, tile_feat, gf4)]).astype(jnp.float32)
 
 
 # ======================================================================================
@@ -1201,3 +1228,216 @@ def fast_observe_v6(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
 
     tile_feat, gf5 = fast_observe_v5(state, shanten_cache)
     return tile_feat, jnp.concatenate([gf5, call_shanten_features(state, shanten_cache)]).astype(jnp.float32)
+
+
+def fast_observe_v6_with_cs(state, shanten_cache):
+    """``fast_observe_v6`` (bit-identical outputs) that also returns the ``call_shanten_table`` it computed,
+    ``(tile_feat, glob_feat, (cur_sh, after_sh, legal))``, so a caller (trainer call-shanten guard / telemetry)
+    can reuse the table instead of recomputing it. Public information only (same as v6)."""
+    from call_shanten import call_shanten_features_from_table, call_shanten_table
+
+    tile_feat, gf5 = fast_observe_v5(state, shanten_cache)
+    cs = call_shanten_table(state, shanten_cache)
+    return tile_feat, jnp.concatenate([gf5, call_shanten_features_from_table(*cs)]).astype(jnp.float32), cs
+
+
+# ======================================================================================
+# 12. v7 additions: explicit 18x-equivariant per-tile identity / role / wait-shape (63 ch)
+#     and post-call yaku / yakuhai-pair glob context (76 dims); strictly public & leak-free.
+# ======================================================================================
+TC_IN_SUIT_NUM = 42  # 42..50: 9-dim one-hot rank 1..9 for suited tiles, 0 for honors
+TC_IS_SUITED = 51
+TC_IS_WIND = 52
+TC_IS_DRAGON = 53
+TC_IS_SEAT_WIND = 54
+TC_IS_PREVALENT_WIND = 55
+TC_YAKUHAI_MULT = 56  # 1.0 double wind, 0.5 single seat/prev wind or dragon (C3 invariant), 0.0 else
+TC_IS_TERMINAL_19 = 57
+TC_N_IMPROVE_TYPES = 58  # legal discard: # distinct LIVE improving types / 34 (rem > 0)
+TC_AFTER_IS_TENPAI = 59  # legal discard & after == 0
+TC_AFTER_IS_FURITEN = 60  # legal discard & after == 0 & discard furiten
+TC_AFTER_HAS_YAKU = 61  # legal discard & after == 0 & (concealed or guaranteed open yaku)
+TC_AFTER_IS_GOOD_WAIT = 62  # legal discard & after == 0 & ukeire >= 6 & ~furiten & has_yaku
+FAST_TILE_CHANNELS_V7 = 63
+
+GC_PON_YAKU_OK = 68
+GC_CHI_YAKU_OK = 69
+GC_CALL_TO_YAKU_TENPAI = 70
+GC_CALL_TO_NOYAKU_TENPAI = 71
+GC_PON_BREAKS_TANYAO = 72
+GC_BEST_CALL_AFTER_SH = 73
+GC_N_LIVE_YAKUHAI_PAIRS = 74
+GC_CALL_USES_RED5 = 75
+FAST_GLOB_DIM_V7 = 76
+
+_IN_SUIT_NUM_NP = np.zeros((NUM_TILE_TYPES, 9), np.float32)
+for _t in range(27):
+    _IN_SUIT_NUM_NP[_t, _t % 9] = 1.0
+_IS_SUITED_NP = (np.arange(NUM_TILE_TYPES) < 27).astype(np.float32)
+_IS_WIND_NP = ((np.arange(NUM_TILE_TYPES) >= 27) & (np.arange(NUM_TILE_TYPES) < 31)).astype(np.float32)
+_IS_DRAGON_NP = (np.arange(NUM_TILE_TYPES) >= 31).astype(np.float32)
+_IS_TERM19_NP = np.array([1.0 if (t < 27 and t % 9 in (0, 8)) else 0.0 for t in range(NUM_TILE_TYPES)], np.float32)
+# (34, 3): [u, s] is True iff u is a suited tile belonging to a suit DIFFERENT from s
+_OTHER_SUIT_MASK_NP = (1.0 - _SUIT3_ONEHOT) * _IS_SUITED_NP[:, None]
+
+
+def apply_drop_greedy_ukeire(tile_feat: jnp.ndarray) -> jnp.ndarray:
+    """Zero out TC_UKEIRE (40) & TC_MAX_UKEIRE_MIN_SHANTEN (41) for B1 greedy-ukeire ablation."""
+    return tile_feat.at[..., TC_UKEIRE:TC_MAX_UKEIRE_MIN_SHANTEN + 1].set(0.0)
+
+
+def fast_observe_v7(state, shanten_cache) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """``fast_observe_v6`` prefix (bit-identical) + 21 tile channels (63) + 8 call/yakuhai glob dims (76).
+
+    Computes the 34x34 shanten table and the call-shanten table only ONCE. Purely public, 18x equivariant.
+    """
+    tile_v7, glob_v7, _ = fast_observe_v7_with_cs(state, shanten_cache)
+    return tile_v7, glob_v7
+
+
+def fast_observe_v7_with_cs(state, shanten_cache):
+    """``fast_observe_v7`` body: ``(tile_v7, glob_v7, (cur_sh, after_sh, legal))`` where the last item is the
+    ``call_shanten.call_shanten_table`` output already computed for the v6 / v7 call glob dims (returned so the
+    trainer's call-shanten guard / telemetry can reuse it; bit-identical to recomputing it)."""
+    from call_shanten import call_shanten_features_from_table, call_shanten_table
+
+    tf3, gf3, after, ukeire, improves, rem, legal = _fast_observe_v3_core(state, shanten_cache)
+    gf4 = jnp.concatenate([gf3, open_yaku_features(state)]).astype(jnp.float32)
+    gf5 = jnp.concatenate([gf4, _v5_extra_features(state, tf3, gf4)]).astype(jnp.float32)
+    cur_c, after_c, legal_c = call_shanten_table(state, shanten_cache)
+    gf6 = jnp.concatenate([gf5, call_shanten_features_from_table(cur_c, after_c, legal_c)]).astype(jnp.float32)
+
+    rs = state.round_state
+    pl = state.players
+    c_p = state.current_player.astype(jnp.int32)
+    hand = pl.hand[c_p].astype(jnp.int32)
+    f32 = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
+
+    tidx = jnp.arange(NUM_TILE_TYPES, dtype=jnp.int32)
+    seat_wind = 27 + rs.seat_wind[c_p].astype(jnp.int32)
+    prevalent = 27 + (rs.round.astype(jnp.int32) // 4) % 4
+    is_sw = tidx == seat_wind
+    is_pw = tidx == prevalent
+    is_yak = (tidx >= 31) | is_sw | is_pw
+    yak_mult = jnp.where(is_sw & is_pw, 1.0, jnp.where(is_yak, 0.5, 0.0)).astype(jnp.float32)
+
+    # F1: live improving types (rem > 0) / 34
+    live_improves = improves & (rem[None, :] > 0.0)
+    n_improve_types = jnp.where(legal, live_improves.sum(1).astype(jnp.float32) / 34.0, 0.0)
+
+    # F2: exact tenpai furiten & guaranteed open-yaku checks
+    after_tenpai = legal & (after == 0)
+    ah = rs.action_history.astype(jnp.int32)
+    own_disc_ah = (ah[0] == c_p) & (ah[2] >= 0)
+    own_disc34 = _onehot34(jnp.where(own_disc_ah, _fold_red(ah[1]), -1)).sum(0) > 0
+    after_furiten = after_tenpai & (improves & own_disc34[None, :]).any(axis=1)
+
+    own_melds = pl.melds[c_p]
+    meld_sum = _meld_tile_counts(own_melds).sum(0)  # (34,) float32
+    is_conc = pl.is_hand_concealed[c_p].astype(bool)
+    yaochu_b = jnp.asarray(_YAOCHU_MASK) > 0.5
+    other_suit_b = jnp.asarray(_OTHER_SUIT_MASK_NP) > 0.5  # (34, 3)
+
+    has_yak_meld = ((meld_sum >= 3.0) & is_yak).any()
+    melds_all_simple = (meld_sum @ jnp.asarray(_YAOCHU_MASK)) == 0.0
+    melds_all_pon = (~(Meld.is_chi(own_melds) & (own_melds != EMPTY_MELD))).all()
+    meld_suits = (meld_sum @ jnp.asarray(_SUIT3_ONEHOT)) > 0.0  # (3,)
+    meld_only_suit_s = (meld_suits.astype(jnp.int32).sum() - meld_suits.astype(jnp.int32)) == 0  # (3,)
+
+    hand_after = jnp.maximum(hand[None, :] - jnp.eye(NUM_TILE_TYPES, dtype=jnp.int32), 0)  # (34, 34)
+    has_any_wait = improves.any(axis=1)
+    yak_triplet_after = ((hand_after >= 3) & is_yak[None, :]).any(axis=1)
+    tanyao_ok = (
+        melds_all_simple
+        & (~((hand_after > 0) & yaochu_b[None, :]).any(axis=1))
+        & (~(improves & yaochu_b[None, :]).any(axis=1))
+        & has_any_wait
+    )
+    honitsu_ok = (
+        meld_only_suit_s[None, :]
+        & ((hand_after.astype(jnp.float32) @ jnp.asarray(_OTHER_SUIT_MASK_NP)) == 0.0)
+        & ((improves.astype(jnp.float32) @ jnp.asarray(_OTHER_SUIT_MASK_NP)) == 0.0)
+    ).any(axis=1) & has_any_wait
+    n_single = (hand_after == 1).sum(axis=1)
+    n_pair = (hand_after == 2).sum(axis=1)
+    n_four = (hand_after == 4).sum(axis=1)
+    toitoi_ok = melds_all_pon & (n_four == 0) & (((n_single == 1) & (n_pair == 0)) | ((n_single == 0) & (n_pair == 2)))
+
+    after_has_yaku = after_tenpai & (is_conc | has_yak_meld | yak_triplet_after | tanyao_ok | honitsu_ok | toitoi_ok)
+    after_good_wait = after_tenpai & (ukeire >= 6.0) & (~after_furiten) & after_has_yaku
+
+    tile_extra = jnp.concatenate(
+        [
+            jnp.asarray(_IN_SUIT_NUM_NP),
+            jnp.asarray(_IS_SUITED_NP)[:, None],
+            jnp.asarray(_IS_WIND_NP)[:, None],
+            jnp.asarray(_IS_DRAGON_NP)[:, None],
+            f32(is_sw)[:, None],
+            f32(is_pw)[:, None],
+            yak_mult[:, None],
+            jnp.asarray(_IS_TERM19_NP)[:, None],
+            n_improve_types[:, None],
+            f32(after_tenpai)[:, None],
+            f32(after_furiten)[:, None],
+            f32(after_has_yaku)[:, None],
+            f32(after_good_wait)[:, None],
+        ],
+        axis=1,
+    ).astype(jnp.float32)
+    tile_v7 = jnp.concatenate([tf3, tile_extra], axis=1).astype(jnp.float32)
+
+    # F5: 8 call-context & yakuhai-pair glob dims (zero extra shanten gathers)
+    tgt = _fold_red(rs.target.astype(jnp.int32))
+    tgt_safe = jnp.clip(tgt, 0, NUM_TILE_TYPES - 1)
+    # _onehot34 returns zeros for out-of-range (< 0 or >= 34) indices, so guard within-suit shifts explicitly
+    valid_chi_l = (tgt >= 0) & (tgt < 27) & ((tgt % 9) <= 6)
+    valid_chi_m = (tgt >= 0) & (tgt < 27) & ((tgt % 9) >= 1) & ((tgt % 9) <= 7)
+    valid_chi_r = (tgt >= 0) & (tgt < 27) & ((tgt % 9) >= 2)
+    cons4 = jnp.stack([
+        2.0 * _onehot34(tgt),
+        jnp.where(valid_chi_l, _onehot34(tgt + 1) + _onehot34(tgt + 2), 0.0),
+        jnp.where(valid_chi_m, _onehot34(tgt - 1) + _onehot34(tgt + 1), 0.0),
+        jnp.where(valid_chi_r, _onehot34(tgt - 2) + _onehot34(tgt - 1), 0.0),
+    ])  # (4, 34) [PON, CHI_L, CHI_M, CHI_R]
+    added4 = cons4 + _onehot34(tgt)[None, :]
+    hand_f = hand.astype(jnp.float32)
+    hand_pc = jnp.maximum(hand_f[None, :] - cons4, 0.0)
+    own_pc = hand_pc + meld_sum[None, :] + added4
+
+    yak_after = ((own_pc >= 3.0) & is_yak[None, :]).any(axis=1)
+    yak_pair_after = ((hand_pc >= 2.0) & is_yak[None, :]).any(axis=1)
+    yaochu_pc = hand_pc @ jnp.asarray(_YAOCHU_MASK)
+    meld_call_simple = melds_all_simple & ((added4 @ jnp.asarray(_YAOCHU_MASK)) == 0.0)
+    tanyao_plaus = meld_call_simple & (yaochu_pc <= 2.0)
+    tanyao_strict = meld_call_simple & (yaochu_pc <= 1.0)
+    call_other_suit = ((meld_sum[None, :] + added4) @ jnp.asarray(_OTHER_SUIT_MASK_NP)) == 0.0  # (4, 3)
+    hand_other_suit = hand_pc @ jnp.asarray(_OTHER_SUIT_MASK_NP)  # (4, 3)
+    honitsu_plaus = (call_other_suit & (hand_other_suit <= 2.0)).any(axis=1)
+    honitsu_strict = (call_other_suit & (hand_other_suit <= 1.0)).any(axis=1)
+    n_melds_now = (own_melds != EMPTY_MELD).sum()
+    toitoi_plaus = (
+        jnp.array([True, False, False, False])
+        & melds_all_pon
+        & (((hand_pc >= 2.0).sum(axis=1) + n_melds_now + 1) >= 3)
+    )
+    yaku_plaus_4 = yak_after | yak_pair_after | tanyao_plaus | honitsu_plaus | toitoi_plaus
+    yaku_strict_4 = yak_after | tanyao_strict | honitsu_strict
+
+    mask = state.legal_action_mask
+    legal4 = legal_c[:4]
+    after4 = after_c[:4]
+    call_glob = jnp.stack([
+        f32(legal4[0] & yaku_plaus_4[0]),
+        f32((legal4[1:] & yaku_plaus_4[1:]).any()),
+        f32((legal4 & (after4 <= 0) & yaku_strict_4).any()),
+        f32((legal4 & (after4 <= 0) & (~yaku_strict_4)).any()),
+        f32(legal4[0] & melds_all_simple & ((hand_f @ jnp.asarray(_YAOCHU_MASK)) <= 1.0) & yaochu_b[tgt_safe]),
+        jnp.where(
+            legal4.any(),
+            jnp.clip((jnp.min(jnp.where(legal4, after4, _INT_BIG)).astype(jnp.float32) + 1.0) / SHANTEN_NORM, 0.0, 1.5),
+            0.0,
+        ),
+        ((hand == 2) & is_yak & (rem > 0)).sum().astype(jnp.float32) / 4.0,
+        f32(mask[Action.PON_RED] | mask[Action.CHI_L_RED] | mask[Action.CHI_M_RED] | mask[Action.CHI_R_RED]),
+    ]).astype(jnp.float32)
+    return tile_v7, jnp.concatenate([gf6, call_glob]).astype(jnp.float32), (cur_c, after_c, legal_c)

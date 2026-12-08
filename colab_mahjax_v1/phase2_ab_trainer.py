@@ -224,10 +224,13 @@ def actor_apply(actor_params, tile_feat, glob_feat):
     return logits, v_pub, h
 
 
-def init_critic(key, hidden=256, width=256):
+def init_critic(key, hidden=256, width=256, oc_tile_ch=0, oc_glob_dim=0):
+    """``oc_tile_ch`` / ``oc_glob_dim`` > 0 (phase2d --use-omniscient-critic): priv1 also reads the 18x-invariant
+    pooled oracle critic inputs [mean_tiles(oc_tf), max_tiles(oc_tf), oc_gf] (2*oc_tile_ch + oc_glob_dim dims).
+    Default 0 / 0 = the pre-existing tree (same keys, shapes and PRNG draws)."""
     ks = jax.random.split(key, 4)
     return {
-        'priv1': _dense_init(ks[0], PRIV_DIM, width),
+        'priv1': _dense_init(ks[0], PRIV_DIM + 2 * int(oc_tile_ch) + int(oc_glob_dim), width),
         'priv2': _dense_init(ks[1], width, width),
         'ln_c': _ln_init(hidden + width),
         'fc': _dense_init(ks[2], hidden + width, width),
@@ -235,9 +238,26 @@ def init_critic(key, hidden=256, width=256):
     }
 
 
-def critic_apply(critic_params, h, s_priv):
-    """V_priv(h, s_priv). Callers pass stop_gradient(h) during training."""
+def critic_oc_pooled(oc_tf, oc_gf):
+    """(B,34,C_oc), (B,G_oc) -> (B, 2*C_oc + G_oc) = [mean_tiles, max_tiles, oc_gf]: exactly 18x-invariant pooling."""
+    oc_tf = oc_tf.astype(F32)
+    return jnp.concatenate([oc_tf.mean(1), oc_tf.max(1), oc_gf.astype(F32)], axis=-1)
+
+
+def critic_apply(critic_params, h, s_priv, oc_tf=None, oc_gf=None):
+    """V_priv(h, s_priv). Callers pass stop_gradient(h) during training.
+
+    Optional training-only oracle inputs (``oc_tf`` (B,34,C_oc), ``oc_gf`` (B,G_oc)) are pooled with
+    ``critic_oc_pooled`` and appended to s_priv; they must be given iff priv1 was built for them (shape-checked).
+    ``None`` / ``None`` is bit-identical to the pre-existing critic."""
     p = critic_params
+    n_extra = int(p['priv1']['w'].shape[0]) - int(s_priv.shape[-1])
+    if oc_tf is None and oc_gf is None:
+        assert n_extra == 0, f'critic built for {n_extra} oracle critic input dims but oc_tf / oc_gf were not given'
+    else:
+        ext = critic_oc_pooled(oc_tf, oc_gf)
+        assert int(ext.shape[-1]) == n_extra, (int(ext.shape[-1]), n_extra)
+        s_priv = jnp.concatenate([s_priv.astype(F32), ext], axis=-1)
     z = _gelu(_dense16(p['priv1'], s_priv))
     z = _gelu(_dense16(p['priv2'], z))
     c = _gelu(_dense16(p['fc'], _ln(p['ln_c'], jnp.concatenate([h, z], axis=-1))))
