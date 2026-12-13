@@ -77,8 +77,11 @@ from fast_mahjax import (  # noqa: E402
     GC_OWN_DORA,
     NUM_REL_IDS,
     NUM_SYM18,
+    NUM_TILE_TYPES,
     PC_OPP_CAN_WIN,
     PC_OPP_HAND,
+    REL_PAD,
+    REL_TABLE_NP,
     RIVER_TOK_DIM,
     TC_DORA,
     TC_TARGET,
@@ -103,6 +106,8 @@ from fast_mahjax import (  # noqa: E402
     step_single,
     step_skip_forced,
     sym18_tok_tile_id,
+    pack_river_token_feats,
+    unpack_river_tokens,
 )
 from risk_decode import RED_ROWS, apply_deal_in_risk  # noqa: E402
 from oracle_omniscient import (FAST_GLOB_DIM_ORACLE, FAST_TILE_CHANNELS_ORACLE, ORACLE_CRITIC_GLOB_DIM,  # noqa: E402
@@ -252,26 +257,62 @@ def set_init_bias_v2(actor_p, pass_bias, riichi_bias):
     return {**actor_p, 'pi': {**actor_p['pi'], 'b': b}}
 
 
-def river_attention(p, tile_feat, tok_feat, tok_tile_id, tok_valid):
-    """(B,34,C), (B,N,31), (B,N), (B,N) -> (B,34,H*d_k) f32. Exactly 0 where no token is valid."""
+# Level-2 speedup #1: static factorisation of the river-attention relational bias.
+# rel_ids_for_tokens(t)[q, n] == _REL_34x35[q, tid_idx(t_n)] with tid_idx = t (0..33) or 34 (t < 0 -> REL_PAD), so
+# the per-sample (B, 34, N, 26) one-hot of the legacy path collapses to a static (34, 35, 26) one-hot (contracted with
+# rel_bias ONCE per call -> (H, 34, 35)) and a per-sample (B, N, 35) one-hot of the token tile ids. Both contractions
+# are matmuls, so the backward pass stays free of scatter / atomicAdd contention, exactly like the legacy path.
+_REL_34x35_NP = np.concatenate(
+    [REL_TABLE_NP.astype(np.int32), np.full((NUM_TILE_TYPES, 1), REL_PAD, np.int32)], axis=1)  # (34, 35)
+_OH_REL_34x35_26 = np.eye(NUM_REL_IDS, dtype=np.float32)[_REL_34x35_NP]  # (34, 35, 26) f32, static
+_REL_TOK_SLOTS = NUM_TILE_TYPES + 1  # 34 tile ids + 1 "no tile" slot
+
+
+def _dense_dt(p, x, dt):
+    """``x @ w + b`` with ``dt`` matmul operands and f32 accumulation / output (dt = F16 is exactly ``_dense16``)."""
+    if dt == F16:
+        return _dense16(p, x)
+    return jnp.matmul(x.astype(dt), p['w'].astype(dt), preferred_element_type=F32) + p['b']
+
+
+def river_attention(p, tile_feat, tok_feat, tok_tile_id, tok_valid, compute_dtype=F16):
+    """(B,34,C), (B,N,31), (B,N), (B,N) -> (B,34,H*d_k) f32. Exactly 0 where no token is valid.
+
+    ``compute_dtype`` (default F16 = the legacy behaviour) is the operand dtype of the q / k / v / o projections and
+    of the two attention matmuls (always f32 accumulation): F16 (legacy), BF16 (range-safe half precision) or F32.
+    The relational bias uses the static factorisation above whenever the tree has the standard 26 relation ids and the
+    query axis is the 34 tile types (else the exact legacy (B, 34, N, 26) one-hot path). Its token one-hot matmul is
+    kept in F32 for EVERY compute_dtype: each output element is exactly one rel_bias entry (the other 34 terms are
+    exact zeros), so it is bit-identical to the legacy F32 einsum (max |diff| == 0.0, same TF32 semantics on GPU),
+    whereas F16 / BF16 operands would round rel_bias (measured 1.1e-3 / 1.4e-2 on the attention output). The F32
+    (B, N, 35) one-hot is 27.5 MB at B=2048, N=96 vs 695 MB for the legacy (B, 34, N, 26) one-hot."""
+    cd = jnp.dtype(compute_dtype)
+    assert cd in (jnp.dtype(F16), jnp.dtype(jnp.bfloat16), jnp.dtype(F32)), compute_dtype
     B, NT = tile_feat.shape[0], tile_feat.shape[1]
     N = tok_feat.shape[1]
-    H = p['rel_bias'].shape[0]
+    H, R = p['rel_bias'].shape
     HD = p['q']['w'].shape[1]
     dk = HD // H
-    q = _dense16(p['q'], tile_feat).reshape(B, NT, H, dk)
-    k = _dense16(p['k'], tok_feat).reshape(B, N, H, dk)
-    v = _dense16(p['v'], tok_feat).reshape(B, N, H, dk)
-    s = jnp.einsum('bqhd,bkhd->bhqk', q.astype(F16), k.astype(F16), preferred_element_type=F32) / math.sqrt(dk)
-    rel = rel_ids_for_tokens(tok_tile_id)  # (B, 34, N)
-    # Matmul instead of jnp.take: avoids 20M-thread FP32 atomicAdd contention on 26 buckets in backward (23,900x faster on Ampere!)
-    oh_rel = jax.nn.one_hot(rel, p['rel_bias'].shape[1], dtype=F32)  # (B, 34, N, 26)
-    s = s + jnp.einsum('bqnr,hr->bhqn', oh_rel, p['rel_bias'])  # fp32 (B, H, 34, N)
+    q = _dense_dt(p['q'], tile_feat, cd).reshape(B, NT, H, dk)
+    k = _dense_dt(p['k'], tok_feat, cd).reshape(B, N, H, dk)
+    v = _dense_dt(p['v'], tok_feat, cd).reshape(B, N, H, dk)
+    s = jnp.einsum('bqhd,bkhd->bhqk', q.astype(cd), k.astype(cd), preferred_element_type=F32) / math.sqrt(dk)
+    if R == NUM_REL_IDS and NT == NUM_TILE_TYPES:
+        rel_bias_34x35 = jnp.einsum('qtr,hr->hqt', jnp.asarray(_OH_REL_34x35_26), p['rel_bias'].astype(F32))  # (H,34,35)
+        t = jnp.asarray(tok_tile_id).astype(jnp.int32)
+        tid_idx = jnp.where(t >= 0, jnp.clip(t, 0, NUM_TILE_TYPES - 1), NUM_TILE_TYPES).astype(jnp.int32)  # (B, N)
+        oh_tok = jax.nn.one_hot(tid_idx, _REL_TOK_SLOTS, dtype=F32)  # (B, N, 35): 25x smaller than (B, 34, N, 26)
+        s = s + jnp.einsum('bnt,hqt->bhqn', oh_tok, rel_bias_34x35, preferred_element_type=F32)  # exact gather
+    else:  # exact legacy path (non-standard relation vocabulary or query axis)
+        rel = rel_ids_for_tokens(tok_tile_id)  # (B, 34, N)
+        # Matmul instead of jnp.take: avoids FP32 atomicAdd contention on 26 buckets in backward
+        oh_rel = jax.nn.one_hot(rel, R, dtype=F32)  # (B, 34, N, R)
+        s = s + jnp.einsum('bqnr,hr->bhqn', oh_rel, p['rel_bias'])  # fp32 (B, H, 34, N)
     valid = tok_valid > 0.5
     s = jnp.where(valid[:, None, None, :], s, -1e9)
     w = jax.nn.softmax(s, axis=-1) * valid[:, None, None, :]  # finite even if all masked; padding weight exactly 0
-    o = jnp.einsum('bhqk,bkhd->bqhd', w.astype(F16), v.astype(F16), preferred_element_type=F32).reshape(B, NT, HD)
-    o = _dense16(p['o'], o)
+    o = jnp.einsum('bhqk,bkhd->bqhd', w.astype(cd), v.astype(cd), preferred_element_type=F32).reshape(B, NT, HD)
+    o = _dense_dt(p['o'], o, cd)
     return jnp.where(valid.any(-1)[:, None, None], o, 0.0)
 
 
@@ -445,6 +486,12 @@ def build(args):
     drop_greedy_ukeire = bool(getattr(args, 'drop_greedy_ukeire', False))
     v7_dtype_str = str(getattr(args, 'v7_compute_dtype', 'bf16'))
     v7_dtype = {'bf16': jnp.bfloat16, 'f16': jnp.float16, 'f32': jnp.float32}[v7_dtype_str]
+    # Level-2 #2 (opt-in): v4 actor activation dtype for the learner / snapshot forward + update (None = legacy F32).
+    # build_eval / policy_fn_for / eval_vs_mortal / checkpoint export are untouched (deployed policy = F32 forward).
+    v4_act_dtype = {'f32': None, 'bf16': jnp.bfloat16, 'f16': jnp.float16}[str(getattr(args, 'v4_act_dtype', 'f32'))]
+    if v4_act_dtype is not None:
+        assert use_v4_actor and not bool(getattr(args, 'use_v6_moe', False)), \
+            '--v4-act-dtype bf16/f16 requires --use-v4-actor (not --use-v6-moe / --use-v7-actor)'
     z_loss_coef = float(getattr(args, 'z_loss_coef', 0.0))
     aux_outcome_coef = float(getattr(args, 'aux_outcome_coef', 0.0))
     use_aux_outcome = use_v7_actor and (aux_outcome_coef > 0.0)
@@ -467,6 +514,23 @@ def build(args):
     self_yaku_call_min_dora = float(getattr(args, 'self_yaku_call_min_dora', 0.0))
     use_self_yaku_call = (args.obs_version in GLOB_V5_PLUS_OBS) and B_opp > 0 and self_yaku_call_frac > 0.0
     use_any_anc_mode = use_anchor or use_def_anchor or use_self_def or use_self_sel_riichi or use_self_yaku_call
+    # Level-2 #3 (opt-in --static-anchor-slice): the LAST B_anc envs of the PFSP half always play the call-style anchor
+    # (code 1) and the first B_opp_non = B_opp - B_anc envs never do, so the snapshot trunk and anchor_fn each run only
+    # on their own slice instead of on all B_opp envs. B_anc is a multiple of NP under --duplicate-train, so the
+    # 4-env duplicate groups never straddle the boundary.
+    use_static_anc = bool(getattr(args, 'static_anchor_slice', False)) and use_anchor
+    if use_static_anc:
+        _dup_on = bool(args.duplicate_train)
+        if _dup_on:
+            B_anc = int(round(B_opp * args.anchor_frac / NP)) * NP
+        else:
+            B_anc = int(round(B_opp * args.anchor_frac))
+        B_anc = min(max(B_anc, 0), B_opp)
+        if _dup_on:
+            B_anc -= B_anc % NP
+    else:
+        B_anc = 0
+    B_opp_non = B_opp - B_anc
     fix_boundary_ood = bool(getattr(args, 'fix_boundary_ood', False))
     force_yaku_call_frac = float(getattr(args, 'force_yaku_call_frac', 0.0))
     use_force_yaku_call = B_self > 0 and force_yaku_call_frac > 0.0
@@ -489,6 +553,11 @@ def build(args):
     no_skip_forced = bool(getattr(args, 'no_skip_forced', False))
     # Perf #1 (opt-in): PPO minibatches gather only w > 0 (learner, GAE-kept) rows into a smaller static capacity
     use_compact = bool(getattr(args, 'compact_update', False))
+    # Phase B #4 (opt-in): one jitted lax.scan over the n_mb minibatches of an epoch
+    use_fused = bool(getattr(args, 'fused_update', False))
+    # Phase B #5 (opt-in): traj stores the river tokens as a lossless (RIVER_TOKENS, 3) uint8 packing
+    use_tok_p = bool(getattr(args, 'compact_river_tok', False))
+    tok_keys = ('tok_p',) if use_tok_p else ('tok', 'tid', 'tv')
 
     def call_guard_masks(st, sc, cs=None):
         """-> (eff_mask (B, 87), nonadv (B, 87)). ``nonadv`` = legal calls that neither lower the normal-form
@@ -527,7 +596,7 @@ def build(args):
             from phase4_v7_modules import actor_apply_v7
             return actor_apply_v7(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4], compute_dtype=v7_dtype)
         if use_v4_actor:
-            return actor_apply_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
+            return actor_apply_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4], act_dtype=v4_act_dtype)
         return actor_apply_v2(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
 
     def our_trunk_full(ap, o):
@@ -538,7 +607,8 @@ def build(args):
                 ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4], compute_dtype=v7_dtype)
             return lg, vpub, h, x, zt, zd
         if use_v4_actor:
-            lg, vpub, h, x, zt, zd = actor_trunk_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
+            lg, vpub, h, x, zt, zd = actor_trunk_v4(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4],
+                                                    act_dtype=v4_act_dtype)
             return lg, vpub, h, x, zt, zd
         lg, vpub, h, x = actor_trunk_v2(ap, tf_in, o[1][..., :n_gd], o[2], o[3], o[4])
         return lg, vpub, h, x, None, None
@@ -764,6 +834,18 @@ def build(args):
         ).astype(jnp.int32)
         return jnp.where(mask_opp, code, 0)
 
+    def _codes_for_envs(u, env_idx):
+        """Opponent codes for envs ``env_idx`` (in 0..B-1) from uniforms ``u``. Legacy: ``_anc_codes(u, opp)``.
+        --static-anchor-slice: the anchor slice [B - B_anc, B) is always code 1; the rest of the PFSP half draws
+        from the non-anchor codes (0, 2..5) with probabilities rescaled by 1 / (1 - anchor_frac) via
+        u' = anchor_frac + (1 - anchor_frac) * u (u' >= anchor_frac, so code 1 is impossible there)."""
+        is_opp = env_idx >= B_self
+        if not use_static_anc:
+            return _anc_codes(u, is_opp)
+        f1 = float(args.anchor_frac)
+        code = _anc_codes(f1 + (1.0 - f1) * u, is_opp)
+        return jnp.where(env_idx >= B - B_anc, 1, code).astype(jnp.int32)
+
     def make_pool(side, env_key):
         n = B * pool_mult
         env_key, kp, kc = jax.random.split(env_key, 3)
@@ -775,7 +857,10 @@ def build(args):
             keys, sc_, rnd, hb, ky = keys[m], sc_[m], rnd[m], hb[m], ky[m]
             if use_any_anc_mode:
                 ka = jax.random.fold_in(kp, 1)
-                pool_anc = _anc_codes(jax.random.uniform(ka, (n,))[m], jnp.tile(opp_env, pool_mult))
+                if use_static_anc:
+                    pool_anc = _codes_for_envs(jax.random.uniform(ka, (n,))[m], jnp.arange(n) % B)
+                else:
+                    pool_anc = _anc_codes(jax.random.uniform(ka, (n,))[m], jnp.tile(opp_env, pool_mult))
         pool = init_single_ctx_v(keys, sc_, rnd, hb, ky)
         return pool, ctx_v(pool), pool_anc, env_key
 
@@ -785,7 +870,54 @@ def build(args):
         u = jax.random.uniform(key, (B,))
         if use_dup:
             u = u[dup_src_B]  # one anchor code per 4-env duplicate group
+        if use_static_anc:
+            return _codes_for_envs(u, _arB)
         return _anc_codes(u, opp_env)
+
+    def opp_decode_variants(lg_o, zt_o, zd_o, o_opp, anc_o, mask_opp_cur, st, lo, hi):
+        """Codes 3 / 4 / 5 logit edits for the opponent envs [lo, hi) (absolute env indices) -- the same arithmetic as
+        the legacy inline block of collect, used by the --static-anchor-slice path on the non-anchor slice."""
+        if use_self_def and zd_o is not None:
+            lg_o = apply_deal_in_risk(
+                lg_o, zt_o, zd_o, o_opp[1], st.round_state.last_draw[lo:hi],
+                alpha_sh2=self_def_alpha, alpha_sh1=self_def_alpha, alpha_tenpai=0.0,
+                threat_thresh=SELF_DEF_THREAT_THRESH, row_mask=(anc_o == 3))
+        if use_self_sel_riichi:
+            suppress_r = (anc_o == 4) & (o_opp[1][:, GC_BAD_WAIT] > 0.5) & (o_opp[1][:, GC_HAS_NONRIICHI_YAKU] > 0.5)
+            has_non_r = mask_opp_cur.at[:, _a_riichi].set(False).any(-1)
+            lg_o = lg_o.at[:, _a_riichi].set(jnp.where(suppress_r & has_non_r, -1e9, lg_o[:, _a_riichi]))
+        if use_self_yaku_call:
+            tgt_raw = st.round_state.target[lo:hi].astype(jnp.int32)
+            post_dora = (jnp.round(o_opp[1][:, GC_OWN_DORA] * 8.0)
+                         + (o_opp[0][:, :, TC_TARGET] * o_opp[0][:, :, TC_DORA]).sum(-1)
+                         + (tgt_raw >= 34).astype(F32))
+            dora_ok = post_dora >= jnp.float32(self_yaku_call_min_dora - 0.01)
+            boost_c = ((anc_o == 5) & (o_opp[1][:, GC_CALL_CONFIRMS_YAKU] > 0.5) & dora_ok).astype(F32) * self_yaku_call_boost
+            lg_o = lg_o + boost_c[:, None] * _ponchi_mask_87.astype(F32)[None, :]
+        return lg_o
+
+    def static_slice_opp_actions(opp_p, anc_p, o, mask, st, anc, k_opp, k_an):
+        """--static-anchor-slice: (B_opp,) opponent actions. The snapshot trunk (+ codes 2..5 variants) runs ONLY on
+        the non-anchor slice [B_self, B_self + B_opp_non) and anchor_fn ONLY on the anchor slice [B - B_anc, B)."""
+        parts = []
+        lo, mid = B_self, B_self + B_opp_non
+        if B_opp_non > 0:
+            o_n = jax.tree_util.tree_map(lambda z: z[lo:mid], o)
+            mask_n = mask[lo:mid]
+            anc_n = anc[lo:mid]
+            lg_o, _, _, _, zt_o, zd_o = our_trunk_full(opp_p, o_n)
+            lg_o = opp_decode_variants(lg_o, zt_o, zd_o, o_n, anc_n, mask_n, st, lo, mid)
+            a_n = jax.random.categorical(k_opp, masked_logits(lg_o, mask_n))
+            if use_def_anchor:
+                lg_d = defensive_shanten_logits(o_n[0], o_n[1], mask_n)
+                a_d = jnp.argmax(masked_logits(lg_d, mask_n), axis=-1)
+                a_n = jnp.where(anc_n == 2, a_d, a_n)
+            parts.append(a_n)
+        if B_anc > 0:
+            o_a = jax.tree_util.tree_map(lambda z: z[mid:], o)
+            lg_a, _, _ = anchor_fn(anc_p, o_a)
+            parts.append(jax.random.categorical(k_an, masked_logits(lg_a, mask[mid:])))
+        return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=0)
 
     def collect(ap, cp, gtp, side, opp_p, opp_live, anc_p, sc, carry):
         st, ctxb, lseat, anc, env_key, pol_key = carry
@@ -823,7 +955,14 @@ def build(args):
                 a = jnp.where(do_force, a_fcall, a)
                 forced = do_force
             learner = jnp.ones((B,), bool)
-            if B_opp > 0:
+            if B_opp > 0 and use_static_anc:
+                a_o = static_slice_opp_actions(opp_p, anc_p, o, mask, st, anc, k_opp, k_an)
+                anc_o = anc[B_self:]
+                is_seat = cpl[B_self:] == lseat[B_self:]
+                is_l = jnp.where(anc_o > 0, is_seat, opp_live | is_seat)  # == legacy (use_any_anc_mode is True)
+                a = a.at[B_self:].set(jnp.where(is_l, a[B_self:], a_o))
+                learner = learner.at[B_self:].set(is_l)
+            elif B_opp > 0:
                 o_opp = jax.tree_util.tree_map(lambda z: z[B_self:], o)
                 lg_o, _, _, _, zt_o, zd_o = our_trunk_full(opp_p, o_opp)
                 anc_o = anc[B_self:]
@@ -873,9 +1012,14 @@ def build(args):
             anc5_seat = (anc == 5) & ~learner
             sp = priv_v(st)
             oc_tf, oc_gf = oc_obs(st)  # (None, None) unless --use-omniscient-critic
-            tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok': o[2].astype(F16), 'tid': o[3].astype(jnp.int8),
-                  'tv': o[4] > 0.5, 'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
-                  'val': eval_critic(cp, h, x, sp, oc_tf, oc_gf), 'lrn': lrn_dec, 'forced': forced}
+            if use_tok_p:  # lossless (B, RIVER_TOKENS, 3) uint8 (unpacked bit-exactly in _mb_grads)
+                tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok_p': pack_river_token_feats(o[2], o[3], o[4]),
+                      'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
+                      'val': eval_critic(cp, h, x, sp, oc_tf, oc_gf), 'lrn': lrn_dec, 'forced': forced}
+            else:
+                tr = {'tf': o[0].astype(F16), 'gf': o[1], 'tok': o[2].astype(F16), 'tid': o[3].astype(jnp.int8),
+                      'tv': o[4] > 0.5, 'mask': mask, 'a': a, 'logp': logp, 'cp': cpl, 'sp': sp.astype(F16),
+                      'val': eval_critic(cp, h, x, sp, oc_tf, oc_gf), 'lrn': lrn_dec, 'forced': forced}
             if use_oc:  # same storage as tf (f16; every oc_tf value is a short dyadic -> exact) / gf (f32)
                 tr['oc_tf'], tr['oc_gf'] = oc_tf.astype(F16), oc_gf.astype(F32)
             if no_skip_forced:
@@ -1011,7 +1155,7 @@ def build(args):
     @jax.jit
     def _prep_update(traj, v4_last, key):
         adv, ret, keep_mask = per_player_gae(traj, v4_last)
-        keep = ('tf', 'gf', 'tok', 'tid', 'tv', 'mask', 'a', 'logp', 'sp') + (('oc_tf', 'oc_gf') if use_oc else ())
+        keep = ('tf', 'gf') + tok_keys + ('mask', 'a', 'logp', 'sp') + (('oc_tf', 'oc_gf') if use_oc else ())
         flat = {k: traj[k].reshape((Ntot,) + traj[k].shape[2:]) for k in keep}
         if use_aux_outcome and 'out4' in traj:
             def _out_body(carry, inp):
@@ -1060,10 +1204,22 @@ def build(args):
         perms = jax.vmap(lambda k_: jax.random.permutation(k_, Ntot)[: n_mb * mbs].reshape(n_mb, mbs))(ekeys)
         return flat, adv_f, ret_f, w_f, perms, mkeys, nstats
 
-    @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3))
-    def _mb_step_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, idx, kmb, ent_c, call_ent_c, lr_scale):
+    def _gather_mb(flat, adv_f, ret_f, w_f, idx):
         mb = {k: v[idx] for k, v in flat.items()}
         mb['adv'], mb['ret'], mb['w'] = adv_f[idx], ret_f[idx], w_f[idx]
+        return mb
+
+    def _gather_mb_compact(flat, adv_f, ret_f, w_f, order, start, count, cap):
+        j = jnp.arange(cap, dtype=jnp.int32)
+        idx = order[jnp.clip(start + j, 0, Ntot - 1)]
+        mb = {k: v[idx] for k, v in flat.items()}
+        mb['adv'], mb['ret'] = adv_f[idx], ret_f[idx]
+        mb['w'] = jnp.where(j < count, w_f[idx], 0.0)
+        return mb
+
+    @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3))
+    def _mb_step_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, idx, kmb, ent_c, call_ent_c, lr_scale):
+        mb = _gather_mb(flat, adv_f, ret_f, w_f, idx)
         return _mb_step_core(ap_, cp_, aos_, cos_, ls_, mb, kmb, ent_c, call_ent_c, lr_scale)
 
     @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3), static_argnames=('cap',))
@@ -1072,12 +1228,38 @@ def build(args):
         """--compact-update minibatch: rows order[start : start + count] (all w > 0) padded to the STATIC capacity
         ``cap`` with w = 0 (start / count are traced -> no recompilation across active counts). Every loss term is a
         w-weighted mean normalised by the minibatch's own w-sum, so the padding contributes exactly nothing."""
-        j = jnp.arange(cap, dtype=jnp.int32)
-        idx = order[jnp.clip(start + j, 0, Ntot - 1)]
-        mb = {k: v[idx] for k, v in flat.items()}
-        mb['adv'], mb['ret'] = adv_f[idx], ret_f[idx]
-        mb['w'] = jnp.where(j < count, w_f[idx], 0.0)
+        mb = _gather_mb_compact(flat, adv_f, ret_f, w_f, order, start, count, cap)
         return _mb_step_core(ap_, cp_, aos_, cos_, ls_, mb, kmb, ent_c, call_ent_c, lr_scale)
+
+    # ---- --fused-update: one executable per epoch (lax.scan over the n_mb minibatches) ----
+    # The scan body is exactly _mb_step_core on the same gathered minibatch, the same key mkeys[ep, m] and the same
+    # (start, count) / perms[ep, m] in the same order, with (ap, cp, aos, cos, ls) as carry. Per-minibatch aux scalars
+    # come back STACKED (n_mb,) so update() reduces them with the identical eager jnp.mean as the legacy loop.
+    @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3))
+    def _epoch_scan_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, perms_ep, mkeys_ep, ent_c, call_ent_c,
+                        lr_scale):
+        def body(c, xs):
+            idx, kmb = xs
+            mb = _gather_mb(flat, adv_f, ret_f, w_f, idx)
+            *c_n, aux = _mb_step_core(*c, mb, kmb, ent_c, call_ent_c, lr_scale)
+            return tuple(c_n), aux
+
+        c, auxs = jax.lax.scan(body, (ap_, cp_, aos_, cos_, ls_), (perms_ep, mkeys_ep))
+        return (*c, auxs)
+
+    @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3), static_argnames=('cap',))
+    def _epoch_compact_scan_jit(ap_, cp_, aos_, cos_, ls_, flat, adv_f, ret_f, w_f, order, starts, counts, mkeys_ep,
+                                ent_c, call_ent_c, lr_scale, cap):
+        """--fused-update + --compact-update: minibatch m = rows order[starts[m] : starts[m] + counts[m]] at capacity
+        ``cap`` (as _mb_step_compact_jit); starts / counts are (n_mb,) int32 device arrays."""
+        def body(c, xs):
+            start, count, kmb = xs
+            mb = _gather_mb_compact(flat, adv_f, ret_f, w_f, order, start, count, cap)
+            *c_n, aux = _mb_step_core(*c, mb, kmb, ent_c, call_ent_c, lr_scale)
+            return tuple(c_n), aux
+
+        c, auxs = jax.lax.scan(body, (ap_, cp_, aos_, cos_, ls_), (starts, counts, mkeys_ep))
+        return (*c, auxs)
 
     def _mb_step_core(ap_, cp_, aos_, cos_, ls_, mb, kmb, ent_c, call_ent_c, lr_scale):
         aux, ga, gc = _mb_grads(ap_, cp_, ls_['scale'], mb, kmb, ent_c, call_ent_c)
@@ -1105,6 +1287,9 @@ def build(args):
 
     def _mb_grads(ap_, cp_, loss_scale, mb, kmb, ent_c, call_ent_c):
         """-> (aux, ga, gc): loss-scaled value_and_grad of the PPO minibatch loss, gradients un-scaled."""
+        if 'tok_p' in mb:  # --compact-river-tok: bit-exact unpack into the legacy traj storage dtypes (f16 / int8 / bool)
+            tok_f, tok_t, tok_v = unpack_river_tokens(mb.pop('tok_p'))
+            mb['tok'], mb['tid'], mb['tv'] = tok_f.astype(F16), tok_t.astype(jnp.int8), tok_v > 0.5
         if use_sym:  # tok_feat / tok_valid are 18x-invariant; only tile ids relabel
             sym = jax.random.randint(kmb, (mb['a'].shape[0],), 0, NUM_SYM18)
             mb['tf'], mb['a'], mb['mask'] = sym_v(mb['tf'], mb['a'], mb['mask'], sym)
@@ -1213,9 +1398,27 @@ def build(args):
             bounds = [(m * n_act) // n_mb for m in range(n_mb + 1)]
             nstats['upd_active_frac'] = jnp.float32(n_act / Ntot)
             nstats['upd_mb_cap'] = jnp.float32(cap)
+            if use_fused:  # the same (start, count) per minibatch as the legacy loop, as one small device transfer
+                starts = jnp.asarray(np.asarray(bounds[:-1], np.int32))
+                counts = jnp.asarray(np.diff(np.asarray(bounds, np.int64)).astype(np.int32))
         ep_auxs = []
         halted = False
         for ep in range(args.ppo_epochs):
+            if use_fused:  # one executable per epoch; aux stacked (n_mb,) -> same eager mean as the legacy loop
+                if use_compact:
+                    ap, cp, aos, cos, ls, auxs = _epoch_compact_scan_jit(
+                        ap, cp, aos, cos, ls, flat, adv_f, ret_f, w_f, perms[ep], starts, counts, mkeys[ep], ent_c,
+                        call_ent_c, lr_scale, cap=cap)
+                else:
+                    ap, cp, aos, cos, ls, auxs = _epoch_scan_jit(
+                        ap, cp, aos, cos, ls, flat, adv_f, ret_f, w_f, perms[ep], mkeys[ep], ent_c, call_ent_c,
+                        lr_scale)
+                ep_aux = {k: jnp.mean(v) for k, v in auxs.items()}
+                ep_auxs.append(ep_aux)
+                if args.target_kl > 0 and float(ep_aux['approx_kl']) > args.target_kl:
+                    halted = True
+                    break
+                continue
             mb_auxs = []
             for m in range(n_mb):
                 if use_compact:
@@ -1267,10 +1470,15 @@ def build(args):
         'use_omniscient_critic': use_oc,
         'opt_a': opt_a, 'opt_c': opt_c, 'grp_opt': grp_opt, 'env': env_single,
         'B_opp': B_opp, 'B_self': B_self, 'use_anchor': use_anchor, 'use_dup': use_dup,
+        'use_static_anchor_slice': use_static_anc, 'B_anc': B_anc, 'B_opp_non': B_opp_non,
+        'v4_act_dtype': v4_act_dtype, 'codes_for_envs': _codes_for_envs, 'sample_anchor': jax.jit(sample_anchor),
         'ponchi_mask': _ponchi_mask_87, 'call_guard_masks': call_guard_masks, 'guard_mode': guard_mode,
         # perf-optimisation internals (test_perf_optimizations.py)
         'obs_cs_v': obs_cs_v, 'prep_update': _prep_update, 'mb_step': _mb_step_jit,
         'mb_step_compact': _mb_step_compact_jit, 'mb_grads_at': _mb_grads_at, 'mbs_c': mbs_c, 'n_mb': n_mb,
+        # Phase B internals (test_phase_b_optimizations.py)
+        'epoch_scan': _epoch_scan_jit, 'epoch_compact_scan': _epoch_compact_scan_jit,
+        'use_fused_update': use_fused, 'use_compact_river_tok': use_tok_p,
     }
 
 
@@ -1553,10 +1761,55 @@ def parse_args(argv=None):
                          'forced one-legal-action nodes become ordinary steps that are GAE pass-through (w = 0) and are '
                          'excluded from learner decision counts / telemetry. Changes how many decisions a '
                          '--rollout-len window holds (D-24 confound). Off = legacy')
+    # ---- Phase B systems optimisations (2026-12-13; test_phase_b_optimizations.py) ----
+    ap.add_argument('--fused-update', action='store_true',
+                    help='PPO update: one jitted jax.lax.scan over all n_mb minibatches per epoch (params / optimizer '
+                         'states donated) instead of n_mb separate dispatches; same minibatch order / keys / '
+                         'optimizer steps, one host sync per epoch (--target-kl check). Works with and without '
+                         '--compact-update. Off = legacy per-minibatch loop')
+    ap.add_argument('--compact-river-tok', action='store_true',
+                    help='collect stores the river tokens as a lossless (96, 3) uint8 packing (traj["tok_p"], '
+                         'fast_mahjax.pack_river_token_feats) instead of (96, 31) f16 feat + int8 tile id + bool valid '
+                         '(6144 -> 288 B / row); the PPO minibatch unpacks it (bit-exact) right before the actor trunk. '
+                         'Off = legacy')
     ap.add_argument('--disable-cs-dedup', action='store_true',
                     help='recompute call_shanten_table for the guard / non-advancing-call telemetry instead of reusing '
                          'the v6 / v7 / v7_oracle observation\'s table (outputs are bit-identical either way)')
+    ap.add_argument('--warm-start-v6-to-v7', action='store_true', default=False,
+                    help='EXPLICIT opt-in: resume a v4 actor (v6net) trained on obs v6 (42 tile ch / 68 glob dims) under '
+                         '--obs-version v7 (63 / 76) by zero-extending ONLY its input projections (stem per k=3 tap, '
+                         'river_attn.q, glob_in, glob_mlp; phase3_v4_modules.upgrade_v4_actor_v6_to_v7): step-0 outputs '
+                         'equal the parent\'s. Requires --resume-dir, --obs-version v7 and --use-v4-actor. Without it a '
+                         'v6 parent under obs v7 fails fast')
+    ap.add_argument('--v4-act-dtype', choices=('f32', 'bf16', 'f16'), default='f32',
+                    help='Level-2 opt-in (--use-v4-actor only): activation dtype of the v4 actor river attention + stem '
+                         '+ ResNet residual stream during collect / update (LayerNorm stats, h, heads, logits, V_pub and '
+                         'the PPO loss stay f32; no parameter changes). f32 = legacy, bit-identical. Eval / export '
+                         'always run the legacy f32 forward')
+    ap.add_argument('--static-anchor-slice', action='store_true', default=False,
+                    help='Level-2 opt-in: statically reserve the last B_anc = round(B_opp * anchor_frac) envs of the '
+                         'PFSP half (a multiple of 4 under --duplicate-train) for the call-style anchor and draw the other '
+                         'opponent codes on the remaining envs with probabilities / (1 - anchor_frac), so the snapshot '
+                         'trunk and the anchor each run only on their own slice. Needs --anchor-params')
+    ap.add_argument('--max-iters', type=int, default=0,
+                    help='stop the PPO loop after this many iterations even if --train-seconds is not used up '
+                         '(0 = no limit; smoke tests)')
     args = ap.parse_args(argv)
+    if args.max_iters < 0:
+        raise ValueError(f'--max-iters must be >= 0 (got {args.max_iters})')
+    if args.v4_act_dtype != 'f32' and (not args.use_v4_actor or args.use_v7_actor or args.use_v6_moe):
+        raise ValueError('--v4-act-dtype bf16/f16 requires --use-v4-actor and is incompatible with --use-v7-actor / '
+                         '--use-v6-moe')
+    if args.static_anchor_slice and not (0.0 < args.anchor_frac <= 1.0):
+        raise ValueError(f'--static-anchor-slice requires 0 < --anchor-frac <= 1 (got {args.anchor_frac})')
+    if args.warm_start_v6_to_v7:
+        if not args.resume_dir:
+            raise ValueError('--warm-start-v6-to-v7 requires --resume-dir (the v6 parent checkpoint directory)')
+        if args.obs_version != 'v7':
+            raise ValueError(f'--warm-start-v6-to-v7 requires --obs-version v7 (got {args.obs_version})')
+        if not args.use_v4_actor or args.use_v7_actor or args.use_v6_moe:
+            raise ValueError('--warm-start-v6-to-v7 requires --use-v4-actor and is incompatible with --use-v7-actor / '
+                             '--use-v6-moe')
     if not (0.0 < args.compact_mb_frac <= 1.0):
         raise ValueError(f'--compact-mb-frac must be in (0, 1] (got {args.compact_mb_frac})')
     if args.compact_update and args.use_v6_moe:
@@ -1625,6 +1878,30 @@ def upgrade_actor_glob_dim(raw_actor, target_n_gd: int):
         assert w.shape[0] == n_old, (k, w.shape, n_old)
         out[k] = {**raw_actor[k], 'w': np.concatenate([w, np.zeros((target_n_gd - n_old, w.shape[1]), w.dtype)])}
     return out
+
+
+def prepare_resume_actor_obs(raw_actor, ref_actor, obs_version: str, warm_start_v6_to_v7: bool, label='actor'):
+    """Reconcile the parent actor's observation width with the run's ``obs_version`` BEFORE match_resume_tree.
+
+    -> (raw_actor', warm_started: bool).
+      * ``warm_start_v6_to_v7``: the parent must be a v4 actor on obs v6 and the run a v4 actor on obs v7; its input
+        projections are zero-extended (phase3_v4_modules.upgrade_v4_actor_v6_to_v7, exact step-0 forward).
+      * otherwise a parent whose TILE channel count differs from ``obs_version``'s fails fast (ValueError) -- it is
+        never padded silently. A glob-only difference (e.g. v5 60 -> v6 68, same tile channels) is left to the
+        pre-existing ``upgrade_actor_glob_dim`` path in main()."""
+    n_tc, _ = OBS_DIMS[obs_version]
+    if warm_start_v6_to_v7:
+        from phase3_v4_modules import upgrade_v4_actor_v6_to_v7
+        return upgrade_v4_actor_v6_to_v7(raw_actor, ref_actor), True
+    if is_attn_params(raw_actor):
+        p_tc, p_gd = attn_obs_dims_of(raw_actor)
+        if p_tc != n_tc:
+            hint = (' -- to resume a v6 v4-actor under obs v7 pass --warm-start-v6-to-v7 (explicit zero-extension)'
+                    if (OBS_BY_DIMS.get((p_tc, p_gd)), obs_version) == ('v6', 'v7') else '')
+            raise ValueError(f'{label}: parent obs dims ({p_tc} tile ch, {p_gd} glob) '
+                             f'[{OBS_BY_DIMS.get((p_tc, p_gd), "?")}] do not match --obs-version {obs_version} '
+                             f'({n_tc} tile ch){hint}')
+    return raw_actor, False
 
 
 def match_resume_tree(raw, ref, label):
@@ -1740,8 +2017,9 @@ def main():
 
     fns = build(args)
     make_eval = build_eval(args)
+    slice_desc = (f', static slice B_anc={fns["B_anc"]}/{fns["B_opp"]}' if fns['use_static_anchor_slice'] else '')
     print(f'{TAG} rollout split: {fns["B_self"]} latest-vs-latest + {fns["B_opp"]} learner-vs-snapshot envs; '
-          f'anchor={"ON" if fns["use_anchor"] else "OFF"} ({anc_desc}, frac={args.anchor_frac}); '
+          f'anchor={"ON" if fns["use_anchor"] else "OFF"} ({anc_desc}, frac={args.anchor_frac}{slice_desc}); '
           f'duplicate_train={"ON (" + str(fns["B_opp"] // 4) + " paired 4-seat groups)" if fns["use_dup"] else "OFF"} '
           f'late_game_frac={args.late_game_frac} save_every_sec={args.save_every_sec}', flush=True)
     anc_arg = anc_p if fns['use_anchor'] else jnp.zeros((), F32)
@@ -1795,6 +2073,13 @@ def main():
         if args.drop_greedy_ukeire and not has_drop_ckpt:
             raw_actor = dict(raw_actor)
             raw_actor['drop_greedy_ukeire_marker'] = jnp.zeros((0,), F32)
+        parent_dims = attn_obs_dims_of(raw_actor) if is_attn_params(raw_actor) else None
+        raw_actor, warm_v6_v7 = prepare_resume_actor_obs(raw_actor, actor_p, args.obs_version, args.warm_start_v6_to_v7)
+        if warm_v6_v7:
+            raw_actor = match_resume_tree(raw_actor, actor_p, 'actor (v6->v7 warm start)')  # exact structure + shapes
+            print(f'{TAG} WARM-START v6->v7: parent v4 actor obs {parent_dims} -> {(n_tc, n_gd)} by zero-extension of '
+                  f'stem.w (21 zero rows inside each of the 3 k=3 taps), river_attn.q.w, glob_in.w, glob_mlp.w; every '
+                  f'other leaf copied unchanged (step-0 outputs equal the parent on the v6 prefix)', flush=True)
         n_gd_parent = int(np.shape(raw_actor['glob_in']['w'])[0])
         if n_gd_parent != n_gd:
             raw_actor = upgrade_actor_glob_dim(raw_actor, n_gd)
@@ -1835,6 +2120,8 @@ def main():
         from mahjax.common.action import Action
         pb = np.asarray(actor_p['moe_experts']['pi']['b'][0] if 'moe_experts' in actor_p else actor_p['pi']['b'])
         resume_info = {'dir': str(rd), 'grp_target_file': has_t,
+                       'warm_start_v6_to_v7': bool(warm_v6_v7),
+                       'parent_obs_dims': None if parent_dims is None else list(parent_dims),
                        'pi_b_pass': float(pb[int(Action.PASS) - NON_TILE_ACTION_START]),
                        'pi_b_riichi': float(pb[int(Action.RIICHI) - NON_TILE_ACTION_START])}
         print(f'{TAG} RESUMED from {rd}: actor/critic/grp loaded, grp_target '
@@ -1965,7 +2252,7 @@ def main():
 
     cur_lr = float(args.lr)
     gl = jnp.float32(float('nan'))
-    while train_sec < args.train_seconds:
+    while train_sec < args.train_seconds and (args.max_iters <= 0 or it < args.max_iters):
         t0 = time.perf_counter()
         prog = min(1.0, max(0.0, train_sec / max(args.train_seconds, 1.0)))
         ent_c = args.ent_coef if args.ent_coef_end < 0 else (args.ent_coef + prog * (args.ent_coef_end - args.ent_coef))
@@ -2088,11 +2375,15 @@ def main():
                            'heads': arch_desc.get('river_heads', args.attn_heads),
                            'd_k': arch_desc.get('river_dk', args.attn_dk),
                            'rel_ids': NUM_REL_IDS, 'equivariant_actor': True},
-            'traj_tile_storage': 'float16', 'traj_tok_storage': 'float16 feat / int8 tile id / bool valid',
+            'traj_tile_storage': 'float16',
+            'traj_tok_storage': ('uint8 (96, 3) lossless packing (--compact-river-tok)' if args.compact_river_tok
+                                 else 'float16 feat / int8 tile id / bool valid'),
             'sym18': not args.disable_sym18, 'pfsp': not args.disable_pfsp,
             'anchor': {'enabled': bool(fns['use_anchor']), 'path': args.anchor_params, 'kind': anc_desc,
                        'frac': args.anchor_frac, 'episodes': tot['anchor_eps'],
-                       'learner_r_mean': round(tot['anchor_r_sum'] / max(tot['anchor_eps'], 1), 5)},
+                       'learner_r_mean': round(tot['anchor_r_sum'] / max(tot['anchor_eps'], 1), 5),
+                       'static_slice': bool(fns['use_static_anchor_slice']), 'B_anc': int(fns['B_anc'])},
+            'v4_act_dtype': args.v4_act_dtype,
             'bucket_adv_norm': not args.disable_bucket_adv_norm, 'bucket_min_samples': args.bucket_min_samples,
             'grp_ema': ema, 'grp_reward_source': 'ema_target' if ema > 0.0 else 'online',
             'aux_def_coef': float(args.aux_def_coef), 'aux_hand_coef': float(args.aux_hand_coef),
@@ -2107,6 +2398,7 @@ def main():
                                          'applies_to': 'collect (all seats), side_run, periodic eval (our seat)',
                                          'telemetry_basis': 'advance_or_tenpai on the raw legal mask'},
             'resume': resume_info, 'save_every_sec': args.save_every_sec,
+            'warm_start_v6_to_v7': bool(resume_info and resume_info.get('warm_start_v6_to_v7')),
             'omniscient_critic': bool(args.use_omniscient_critic),
             'omniscient_critic_inputs': ({'oc_tile_ch': ORACLE_CRITIC_TILE_CH, 'oc_glob_dim': ORACLE_CRITIC_GLOB_DIM,
                                           'critic': 'tile' if args.use_tile_critic else 'mlp_pooled',

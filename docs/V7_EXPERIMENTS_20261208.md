@@ -31,10 +31,15 @@ All public runs below are **100% pure zero-base self-play RL** (zero human logs,
 
 ### Full 1,000 Blocks (4,000 Hanchans, `1,100,000..1,100,999`)
 
-| Run | Mean Rank [95% CI] | Tenhou pt [95% CI] | Win% | Dealin% | Call% | Avg Win | Paired Δrank vs v6 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| **`HakuZero-v6` (Current Champion)** | **`2.7245`** | **`-17.30`** | **`18.99%`** | **`14.62%`** | **`29.17%`** | `7,065` | baseline |
-| `HakuZero-v7` Phase 3 (8h) | `2.8375 [2.805, 2.870]` | `-26.53 [-29.23, -23.83]` | `18.33%` | `15.31%` | `23.27%` | `7,077` | `+0.1130 [+0.070, +0.156]` |
+| Run | Seed | Mean Rank [95% CI] | Tenhou pt [95% CI] | Win% | Dealin% | Riichi% | Call% | Avg Win | Avg Dealin | Paired Δrank vs v6 |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **`v7_warm_exactv6cfg_2h` (New Best)** | `20261222` | **`2.72375 [2.690, 2.757]`** | `-17.49 [-20.06, -14.82]` | **`19.04%`** | **`14.40%`** | `28.23%` | `26.36%` | `7,200` | **`-5,459`** | **`-0.00075 [-0.0418, +0.0405]`** |
+| `HakuZero-v6` (Previous Champion) | `20261208` | `2.7245` | **`-17.30`** | `18.99%` | `14.62%` | **`26.79%`** | **`29.17%`** | `7,065` | `-5,535` | baseline |
+| `v7_warm_nocrn_2h` (no CRN, missing 4 flags) | `20261220` | `2.7487 [2.716, 2.782]` | `-20.35 [-22.98, -17.71]` | `18.55%` | `15.32%` | `32.22%` | `20.03%` | `7,578` | `-5,530` | `+0.0243 [-0.0188, +0.0658]` |
+| `v7_warm_diverse_2h` (diverse pool, missing 4 flags) | `20261221` | `2.7695 [2.735, 2.804]` | `-21.67 [-24.33, -18.93]` | `18.11%` | `15.15%` | `32.16%` | `20.16%` | **`7,739`** | `-5,594` | `+0.0450 [+0.0023, +0.0868]` |
+| `v7_warm_fixedlr_2h` (fixed LR + 2nd CRN) | `20261219` | `2.7723` | `-21.52` | `18.95%` | `14.98%` | `29.60%` | `23.43%` | `7,250` | `-5,572` | `+0.0478 [+0.007, +0.088]` |
+| `v7_warm_anc20_2h` (adaptive KL blowup) | `20261218` | `2.7905` | — | — | — | — | — | — | — | `+0.0660` |
+| `HakuZero-v7` Phase 3 (8h fresh-lineage) | `20261217` | `2.8375 [2.805, 2.870]` | `-26.53 [-29.23, -23.83]` | `18.33%` | `15.31%` | — | `23.27%` | `7,077` | — | `+0.1130 [+0.070, +0.156]` |
 
 ---
 
@@ -46,6 +51,20 @@ Strictly isolated (`oracle_omniscient_marker`, `IS_ORACLE_CHEAT_MODEL: True`, re
 
 ---
 
-## 4. Next Steps
+## 4. Warm-Start `v6 -> v7`, Throughput Engineering & Drift Root-Cause (2026-12-12 – 2026-12-13)
 
-- **Warm-start `HakuZero-v6` (`2.7245`) into `obs v7`** via zero-extension of the 18 new tile channels + 8 new global dims (bit-identical `2.7245` at `iter=0`), combined with `--anchor-params HakuZero-v6 --anchor-frac 0.2`, `self_def=0.2`, `CRN`, and the 3 compute optimizations.
+1. **Bit-Exact Zero-Extension Warm-Start (`--warm-start-v6-to-v7`)**:
+   - Upgrades `v4` (`v6net`) actor checkpoints from `(42 tile ch, 68 glob dim) -> (63 tile ch, 76 glob dim)` with `0.0` initial output difference across all 6 outputs (`test_warm_start_v6_to_v7.py` 5/5 OK).
+   - Verified `eval_vs_mortal_libriichi.py --self-test` 10-game `obs v7` bridge parity: `0` mismatches across `7,608` decisions (`max|dtile| = 0.0`, `max|dglob| = 0.0`).
+2. **Consumer-GPU Throughput Optimization (`8,815 -> 23,642 dec/s`, `2.68×` on single RTX 3080 Ti)**:
+   - `b512_m2048_se4` (`--num-envs 512 --rollout-len 64 --minibatch-size 2048 --side-every 4`) + `gpu-unlock` (`v2.0.0`, FP16->FP32 GEMM `58.9 -> 111.8 TFLOPS`) + `river_attention` 25× one-hot factorization (`663 MiB -> 26 MiB`, `0.0` diff) + `--static-anchor-slice` + `--compact-mb-frac 0.62` + `--ppo-epochs 1` pushed steady-state training throughput from `8,815 dec/s` (`63.1M` dec/2h) to **`23,150–23,642 dec/s` (`165M–169M` dec/2h)**.
+   - Empirically rejected slower variants: `--fused-update --compact-river-tok + TF32` (`12,800` vs `13,846 dec/s`), `--v4-act-dtype bf16` (`14,003` vs `14,629 dec/s` for `f32`).
+3. **Root-Cause of `v7` Self-Play Drift (`call 29.2% -> 20.0%`, `riichi 26.8% -> 32.2%`)**:
+   - Diffing `HakuZero-v6`'s exact `args` against `v7` runs revealed **4 silently-omitted stabilizers**:
+     1. `--bucket-sd-floor-global` (`False` amplified rare call/riichi bucket noise)
+     2. `--fix-boundary-ood` (`False`)
+     3. `--pool-size 24 --snap-every 15` (omitted -> `pool=6, snap=1` = an 8-second self-play echo chamber!)
+     4. `--rollout-len 128 --reset-pool-mult 6` (halved GAE horizon at `64`)
+   - Restoring all 4 stabilizers in **`v7_warm_exactv6cfg_2h` (`seed=20261222`)** immediately stopped the drift (`call_rate = 26.36%`, `riichi_rate = 28.23%`), beat `3× HakuZero-v6` head-to-head (`rank 2.406, +7.7 pt`; peaking at `2.369, +11.7 pt` at 60m), and set a **new all-time best on full 4,000-hanchan Dev-1000 (`2.72375`)**, improving win rate (`19.04%`), deal-in rate (`14.40%`, all-time low), avg win (`7,200`), and avg deal-in (`-5,459`) simultaneously.
+4. **Next Steps**:
+   - Continue training `v7_warm_exactv6cfg_2h` for 4h–8h (`330M–660M` decisions) to break into `< 2.70` with statistical significance before promoting to RiichiLab.

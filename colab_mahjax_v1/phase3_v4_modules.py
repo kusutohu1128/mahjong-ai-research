@@ -58,7 +58,7 @@ from phase2d_arm_bplusplus_v2 import (
     init_aux_def_v2,
     river_attention,
 )
-from phase2_ab_trainer import _tile_conv
+from phase2_ab_trainer import _LEFT_OK, _RIGHT_OK, _tile_conv
 
 
 def is_v4_actor_params(p) -> bool:
@@ -82,20 +82,72 @@ def init_actor_v4(key, n_tc=42, n_gd=52, d_model=192, n_blocks=8, hidden=384,
     return p
 
 
-def actor_trunk_v4(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid):
+_HALF_ACT_DTYPES = (jnp.dtype(jnp.bfloat16), jnp.dtype(jnp.float16))
+
+
+def resolve_act_dtype(act_dtype):
+    """None / f32 / 'f32' -> None (legacy F32 activations); bf16 / f16 (dtype or 'bf16' / 'f16') -> that dtype."""
+    if act_dtype is None:
+        return None
+    if isinstance(act_dtype, str):
+        act_dtype = {'f32': None, 'bf16': jnp.bfloat16, 'f16': jnp.float16}[act_dtype]
+        if act_dtype is None:
+            return None
+    dt = jnp.dtype(act_dtype)
+    if dt == jnp.dtype(jnp.float32):
+        return None
+    if dt not in _HALF_ACT_DTYPES:
+        raise ValueError(f'act_dtype must be None, float32, bfloat16 or float16 (got {act_dtype})')
+    return dt
+
+
+def _dense_act(p, x, dt):
+    """``x @ w + b``: ``dt`` matmul operands, f32 accumulation, f32 bias add -> f32."""
+    return jnp.matmul(x.astype(dt), p['w'].astype(dt), preferred_element_type=F32) + p['b']
+
+
+def _tile_conv_act(p, x, dt):
+    """``_tile_conv`` with ``dt`` operands (same suit-aware k=3 neighbourhood and tap order) -> f32."""
+    x = x.astype(dt)
+    lo = jnp.asarray(_LEFT_OK, dt)[None, :, None]
+    ro = jnp.asarray(_RIGHT_OK, dt)[None, :, None]
+    xl = jnp.pad(x[:, :-1], ((0, 0), (1, 0), (0, 0))) * lo  # x[i-1]
+    xr = jnp.pad(x[:, 1:], ((0, 0), (0, 1), (0, 0))) * ro  # x[i+1]
+    return _dense_act(p, jnp.concatenate([xl, x, xr], axis=-1), dt)
+
+
+def actor_trunk_v4(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid, act_dtype=None):
     """-> logits (B,87), V_pub (B,), h (B,H), x (B,34,D), z_ten (B,3), z_deal (B,34).
-    100% public-only and strictly 18x-equivariant. Auto-dispatches v6 Soft-MoE."""
+    100% public-only and strictly 18x-equivariant. Auto-dispatches v6 Soft-MoE.
+
+    ``act_dtype`` (Level-2 speedup #2): None / float32 = the legacy F32 residual stream (bit-identical to before).
+    bfloat16 / float16: river attention computes in that dtype, and the stem + ResNet residual stream is kept in it
+    (LayerNorm statistics in f32, matmuls with f32 accumulation + f32 bias, block outputs cast back to act_dtype).
+    ``x`` is returned to f32 by ``ln_out``, so h, aux_def, the defensive policy gates, logits and V_pub stay f32.
+    No parameter changes: every v4 / v6net / v7-obs checkpoint loads unchanged."""
+    dt = resolve_act_dtype(act_dtype)
     if 'moe_router' in p:
+        if dt is not None:
+            raise ValueError('actor_trunk_v4: act_dtype is not supported for v6 Soft-MoE actors')
         from phase3_moe_modules import actor_trunk_v6_moe
         return actor_trunk_v6_moe(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid)[:6]
-    a = river_attention(p['river_attn'], tile_feat, tok_feat, tok_tile_id, tok_valid)
-    xin = jnp.concatenate([tile_feat.astype(F32), a], axis=-1)
-    x = _tile_conv(p['stem'], xin) + _dense16(p['glob_in'], glob_feat)[:, None, :]
-    for blk in p['blocks']:
-        y = _tile_conv(blk['c1'], _gelu(_ln(blk['ln1'], x)))
-        y = _tile_conv(blk['c2'], _gelu(_ln(blk['ln2'], y)))
-        x = x + y
-    x = _ln(p['ln_out'], x)  # (B,34,D) f32
+    if dt is None:  # legacy F32 activations (unchanged code path)
+        a = river_attention(p['river_attn'], tile_feat, tok_feat, tok_tile_id, tok_valid)
+        xin = jnp.concatenate([tile_feat.astype(F32), a], axis=-1)
+        x = _tile_conv(p['stem'], xin) + _dense16(p['glob_in'], glob_feat)[:, None, :]
+        for blk in p['blocks']:
+            y = _tile_conv(blk['c1'], _gelu(_ln(blk['ln1'], x)))
+            y = _tile_conv(blk['c2'], _gelu(_ln(blk['ln2'], y)))
+            x = x + y
+    else:
+        a = river_attention(p['river_attn'], tile_feat, tok_feat, tok_tile_id, tok_valid, compute_dtype=dt)
+        xin = jnp.concatenate([tile_feat.astype(F32), a], axis=-1)
+        x = (_tile_conv_act(p['stem'], xin, dt) + _dense_act(p['glob_in'], glob_feat, dt)[:, None, :]).astype(dt)
+        for blk in p['blocks']:
+            y = _tile_conv_act(blk['c1'], _gelu(_ln(blk['ln1'], x).astype(dt)), dt).astype(dt)
+            y = _tile_conv_act(blk['c2'], _gelu(_ln(blk['ln2'], y).astype(dt)), dt).astype(dt)
+            x = x + y
+    x = _ln(p['ln_out'], x)  # (B,34,D) f32 (_ln computes in f32)
     g = _gelu(_dense16(p['glob_mlp'], glob_feat))
     h = _gelu(_ln(p['ln_h'], _dense16(p['fc'], jnp.concatenate([x.mean(1), x.max(1), g], axis=-1))))
 
@@ -121,13 +173,121 @@ def actor_trunk_v4(p, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid):
     return logits, v_pub, h, x, z_ten, z_deal
 
 
-def actor_apply_v4(actor_params, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid):
-    """PUBLIC-ONLY actor v4. Same signature as actor_apply_v2 -> (logits, V_pub, h)."""
+# ======================================================================================
+# 1b. Exact zero-extension warm start: v4 actor (v6net) trained on obs v6 -> obs v7
+# ======================================================================================
+V6_OBS_DIMS = (42, 68)  # (FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6)
+V7_OBS_DIMS = (63, 76)  # (FAST_TILE_CHANNELS_V7, FAST_GLOB_DIM_V7)
+
+
+def upgrade_v4_actor_v6_to_v7(raw_actor, ref_actor):
+    """Zero-extend a v4 actor (``v6net``) trained on obs v6 (42 tile ch / 68 glob dims) to obs v7 (63 / 76).
+
+    obs v7 is a strict PREFIX extension of obs v6 (``tile_v7[..., :42] == tile_v6`` and ``glob_v7[:68] == glob_v6``
+    bit-identically, check_fast_observe_v7.py), so appending exactly-zero weights for the 21 new tile channels and
+    the 8 new glob dims reproduces the parent's forward pass. ``actor_trunk_v4`` reads the observation ONLY through:
+
+      * ``river_attn.q.w``  (n_tc, H*dk):            query of the river cross-attention on tile_feat
+                                                      -> rows [42:63] are zero.
+      * ``stem.w``          (3*(n_tc + H*dk), D):    suit-aware k=3 ``_tile_conv`` over
+                                                      ``xin = concat([tile_feat (n_tc), river_attn_out (H*dk)])``;
+                                                      ``_tile_conv`` concatenates the taps ``[left, center, right]``,
+                                                      so the rows are 3 blocks of ``[tile (n_tc) | attn (H*dk)]``.
+                                                      The zero rows go INSIDE each tap, between its 42 old tile rows
+                                                      and its H*dk attention rows (NOT appended at the end).
+      * ``glob_in.w``       (n_gd, D)  and ``glob_mlp.w`` (n_gd, hidden): rows [68:76] are zero.
+
+    Every other leaf (blocks, heads, aux_def, defensive gates, biases, LayerNorms, k / v / o / rel_bias) has no
+    n_tc / n_gd dependence and is copied unchanged; this is verified leaf by leaf against ``ref_actor`` (a freshly
+    initialised v4 actor for obs v7 with the same d_model / blocks / hidden / heads / d_k), so any unexpected shape
+    difference raises instead of being padded. Returns a new tree of numpy arrays (parent dtype) whose structure and
+    shapes equal ``ref_actor``'s (callers still pass it through ``match_resume_tree``).
+
+    Raises ``ValueError`` for non-v4 actors (actor v2 without aux_def, v6 Soft-MoE, v7 Tile-Transformer, oracle
+    checkpoints) or when the source / target obs dims are not exactly v6 (42, 68) -> v7 (63, 76).
+    """
+    import numpy as np
+    from fast_mahjax import FAST_GLOB_DIM_V6, FAST_GLOB_DIM_V7, FAST_TILE_CHANNELS_V6, FAST_TILE_CHANNELS_V7
+    from phase2d_arm_bplusplus_v2 import attn_obs_dims_of
+
+    assert (FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6) == V6_OBS_DIMS, (FAST_TILE_CHANNELS_V6, FAST_GLOB_DIM_V6)
+    assert (FAST_TILE_CHANNELS_V7, FAST_GLOB_DIM_V7) == V7_OBS_DIMS, (FAST_TILE_CHANNELS_V7, FAST_GLOB_DIM_V7)
+    for name, p in (('source', raw_actor), ('target', ref_actor)):
+        if not is_v4_actor_params(p):
+            raise ValueError(f'upgrade_v4_actor_v6_to_v7: {name} actor is not a v4 actor (needs river_attn + aux_def + '
+                             f'def_tile_gate)')
+        if 'moe_router' in p or 'moe_experts' in p:
+            raise ValueError(f'upgrade_v4_actor_v6_to_v7: {name} actor is a v6 Soft-MoE actor (router LayerNorm spans '
+                             f'the glob dims, zero extension would not be exact)')
+        if 'v7_blocks' in p or 'target_proj' in p:
+            raise ValueError(f'upgrade_v4_actor_v6_to_v7: {name} actor is a v7 Tile-Transformer, not a v4 actor')
+        if any('oracle' in str(k).lower() for k in p):
+            raise ValueError(f'upgrade_v4_actor_v6_to_v7: {name} actor is an OMNISCIENT oracle checkpoint')
+    src_dims, dst_dims = attn_obs_dims_of(raw_actor), attn_obs_dims_of(ref_actor)
+    if src_dims != V6_OBS_DIMS:
+        raise ValueError(f'upgrade_v4_actor_v6_to_v7: source actor obs dims {src_dims} != v6 {V6_OBS_DIMS}')
+    if dst_dims != V7_OBS_DIMS:
+        raise ValueError(f'upgrade_v4_actor_v6_to_v7: target actor obs dims {dst_dims} != v7 {V7_OBS_DIMS}')
+    (tc0, gd0), (tc1, gd1) = src_dims, dst_dims
+    hd = int(np.shape(raw_actor['river_attn']['o']['w'])[1])  # river attention width H*dk (stem input per tap)
+    if int(np.shape(ref_actor['river_attn']['o']['w'])[1]) != hd:
+        raise ValueError(f'upgrade_v4_actor_v6_to_v7: river attention width differs (source {hd}, target '
+                         f'{int(np.shape(ref_actor["river_attn"]["o"]["w"])[1])}); pass the parent arch flags')
+
+    def zero_rows(w, at, n):
+        w = np.asarray(w)
+        return np.concatenate([w[:at], np.zeros((n,) + w.shape[1:], w.dtype), w[at:]], axis=0)
+
+    def stem_w(w):
+        w = np.asarray(w)
+        c0, c1 = tc0 + hd, tc1 + hd
+        if w.shape[0] != 3 * c0:
+            raise ValueError(f'upgrade_v4_actor_v6_to_v7: stem.w has {w.shape[0]} rows, expected 3*({tc0}+{hd})')
+        # tap t (0 = left, 1 = centre, 2 = right): [tile tc0 | ZERO tc1-tc0 | attn hd]
+        out = np.concatenate([zero_rows(w[t * c0:(t + 1) * c0], tc0, tc1 - tc0) for t in range(3)], axis=0)
+        assert out.shape[0] == 3 * c1, out.shape
+        return out
+
+    rules = {
+        ('stem', 'w'): stem_w,
+        ('river_attn', 'q', 'w'): lambda w: zero_rows(w, tc0, tc1 - tc0),
+        ('glob_in', 'w'): lambda w: zero_rows(w, gd0, gd1 - gd0),
+        ('glob_mlp', 'w'): lambda w: zero_rows(w, gd0, gd1 - gd0),
+    }
+
+    def key_tuple(path):
+        return tuple(getattr(k, 'key', getattr(k, 'idx', k)) for k in path)
+
+    src_flat, src_def = jax.tree_util.tree_flatten_with_path(raw_actor)
+    ref_flat, ref_def = jax.tree_util.tree_flatten_with_path(ref_actor)
+    if src_def != ref_def:
+        raise ValueError(f'upgrade_v4_actor_v6_to_v7: tree structure mismatch (pass the parent arch flags)\n'
+                         f'  source {src_def}\n  target {ref_def}')
+    leaves, touched = [], []
+    for (path, g), (_, r) in zip(src_flat, ref_flat):
+        kt = key_tuple(path)
+        g = np.asarray(g)
+        if kt in rules:
+            g = rules[kt](g)
+            touched.append(kt)
+        if tuple(g.shape) != tuple(np.shape(r)):
+            raise ValueError(f'upgrade_v4_actor_v6_to_v7: leaf {jax.tree_util.keystr(path)} shape {g.shape} != target '
+                             f'{tuple(np.shape(r))} (only stem / river_attn.q / glob_in / glob_mlp may change)')
+        leaves.append(g)
+    if sorted(touched) != sorted(rules):
+        raise ValueError(f'upgrade_v4_actor_v6_to_v7: expected to extend {sorted(rules)}, found {sorted(touched)}')
+    return jax.tree_util.tree_unflatten(src_def, leaves)
+
+
+def actor_apply_v4(actor_params, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid, act_dtype=None):
+    """PUBLIC-ONLY actor v4. Same signature as actor_apply_v2 -> (logits, V_pub, h). ``act_dtype``: see
+    ``actor_trunk_v4`` (None = legacy F32)."""
     unbatched = tile_feat.ndim == 2
     if unbatched:
         tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid = (
             z[None] for z in (tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid))
-    logits, v, h, _, _, _ = actor_trunk_v4(actor_params, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid)
+    logits, v, h, _, _, _ = actor_trunk_v4(actor_params, tile_feat, glob_feat, tok_feat, tok_tile_id, tok_valid,
+                                           act_dtype=act_dtype)
     if unbatched:
         return logits[0], v[0], h[0]
     return logits, v, h

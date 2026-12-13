@@ -1035,6 +1035,91 @@ def fast_observe_river_tokens(state) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndar
     return tok_feat, tok_tile_id, tok_valid
 
 
+# ---- lossless 3-byte packing of the river tokens (trainer --compact-river-tok) ----------------------------------------
+# Every tok_feat row is a deterministic function of 24 bits (padding rows are all-zero with tile id -1 / valid 0):
+#   byte 0 : rel seat (2 bits) | kind (2 bits; 3 = padding) << 2 | tsumogiri << 4 | red << 5 | dora << 6 | after_riichi[2] << 7
+#   byte 1 : tile id + 1 (6 bits; 0 = non-tile event / padding)    | after_riichi[0] << 6 | after_riichi[1] << 7
+#   byte 2 : event ordinal (0 .. action_history length - 1 <= 199)
+# in-suit number / tile kind / wind one-hots are recomputed from the tile id; RT_AGE = n_events - 1 - ordinal with
+# n_events = 1 + the newest (largest) kept ordinal. (RIVER_TOKENS, 3) uint8 = 288 B vs 96 * 31 f16 + 96 int8 + 96 bool
+# = 6144 B per row. Unpacking reproduces fast_observe_river_tokens BIT-exactly (same ``f32(ordinal) / RIVER_TOKENS``
+# expression; note x / 96 != x * (1 / 96) in f32 for some integers, so the expression form matters).
+RIVER_TOK_PACK_DIM = 3
+_PACK_PAD_KIND = 3
+
+
+def pack_river_token_feats(tok_feat, tok_tile_id, tok_valid) -> jnp.ndarray:
+    """(..., N, RIVER_TOK_DIM) tok_feat (any float dtype), (..., N) tile ids, (..., N) valid -> (..., N, 3) uint8.
+
+    Pure re-encoding of an already computed ``fast_observe_river_tokens`` output (no state access): the trainer packs
+    the bundle the actor just consumed. ``unpack_river_tokens`` inverts it exactly."""
+    f = jnp.asarray(tok_feat).astype(jnp.float32)
+    valid = jnp.asarray(tok_valid) > 0.5
+    bit = lambda c: (f[..., c] > 0.5).astype(jnp.int32)  # noqa: E731
+    rel = jnp.argmax(f[..., RT_REL_SEAT:RT_REL_SEAT + NUM_PLAYERS], axis=-1).astype(jnp.int32)
+    kind = jnp.argmax(f[..., RT_KIND:RT_KIND + 3], axis=-1).astype(jnp.int32)
+    ordinal = jnp.round(f[..., RT_TURN_POS] * RIVER_TOKENS).astype(jnp.int32)
+    tid = jnp.asarray(tok_tile_id).astype(jnp.int32)
+    b0 = (rel | (kind << 2) | (bit(RT_TSUMOGIRI) << 4) | (bit(RT_RED) << 5) | (bit(RT_DORA) << 6)
+          | (bit(RT_AFTER_RIICHI + 2) << 7))
+    b1 = (jnp.clip(tid + 1, 0, 63) | (bit(RT_AFTER_RIICHI) << 6) | (bit(RT_AFTER_RIICHI + 1) << 7))
+    b0 = jnp.where(valid, b0, _PACK_PAD_KIND << 2)
+    b1 = jnp.where(valid, b1, 0)
+    b2 = jnp.where(valid, jnp.clip(ordinal, 0, 255), 0)
+    return jnp.stack([b0, b1, b2], axis=-1).astype(jnp.uint8)
+
+
+def pack_river_tokens(state) -> jnp.ndarray:
+    """(RIVER_TOKENS, RIVER_TOK_PACK_DIM) uint8 lossless packing of ``fast_observe_river_tokens(state)``."""
+    L = state.round_state.action_history.shape[-1]
+    assert L <= 256, f'event ordinals must fit uint8 (action_history length {L})'
+    return pack_river_token_feats(*fast_observe_river_tokens(state))
+
+
+def unpack_river_tokens(packed) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """(..., N, 3) uint8 -> (tok_feat (..., N, RIVER_TOK_DIM) f32, tok_tile_id (..., N) int32, tok_valid (..., N) f32),
+    bit-identical to ``fast_observe_river_tokens`` for packings of its outputs."""
+    p = jnp.asarray(packed).astype(jnp.int32)
+    b0, b1, b2 = p[..., 0], p[..., 1], p[..., 2]
+    kind_raw = (b0 >> 2) & 3
+    valid = kind_raw != _PACK_PAD_KIND
+    rel = jnp.where(valid, b0 & 3, -1)
+    kind = jnp.where(valid, kind_raw, -1)
+    tile = jnp.where(valid, (b1 & 63) - 1, -1)
+    ordinal = jnp.where(valid, b2, 0)
+    n_ev = jnp.max(jnp.where(valid, ordinal, -1), axis=-1, keepdims=True) + 1
+    age = n_ev - 1 - ordinal
+
+    suited = (tile >= 0) & (tile < 27)
+    wind = (tile >= 27) & (tile < 31)
+    dragon = tile >= 31
+    num_oh = jax.nn.one_hot(jnp.where(suited, tile % 9, -1), 9, dtype=jnp.float32)
+    tkind_oh = jax.nn.one_hot(jnp.where(suited, 0, jnp.where(wind, 1, jnp.where(dragon, 2, -1))), 3, dtype=jnp.float32)
+    wind_oh = jax.nn.one_hot(jnp.where(wind, tile - 27, -1), 4, dtype=jnp.float32)
+    f = lambda x: jnp.asarray(x, jnp.float32)  # noqa: E731
+    vb = lambda x: f(valid & (x != 0))[..., None]  # noqa: E731
+    zero = jnp.zeros((), jnp.float32)
+    feat = jnp.concatenate(
+        [
+            jax.nn.one_hot(rel, NUM_PLAYERS, dtype=jnp.float32),
+            jax.nn.one_hot(kind, 3, dtype=jnp.float32),
+            vb((b0 >> 4) & 1),
+            num_oh,
+            tkind_oh,
+            wind_oh,
+            vb((b0 >> 5) & 1),
+            vb((b0 >> 6) & 1),
+            vb((b1 >> 6) & 1),
+            vb((b1 >> 7) & 1),
+            vb((b0 >> 7) & 1),
+            jnp.where(valid, f(ordinal) / RIVER_TOKENS, zero)[..., None],
+            jnp.where(valid, f(age) / RIVER_TOKENS, zero)[..., None],
+        ],
+        axis=-1,
+    )
+    return feat, tile.astype(jnp.int32), f(valid)
+
+
 # ======================================================================================
 # 9. v4 additions: open-hand yaku readiness + hand value (glob only, 8 dims)
 #    (everything above is unchanged; v1 / v2 / v3 callers keep their layouts)
